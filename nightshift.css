@@ -1356,3 +1356,67 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 @media (prefers-reduced-transparency:reduce) and (max-width:860px){
   .nav{background:var(--ns-bg-2);-webkit-backdrop-filter:none;backdrop-filter:none}
 }
+
+/* =====================================================================
+   MAP  (Routes tab, step 3)
+   The one part of the app that needs a signal. Leaflet's own stylesheet
+   is loaded next to this one the first time the map is opened.
+   ===================================================================== */
+#mapIntro .map-privacy{display:flex;gap:8px;align-items:flex-start;margin:10px 0 16px;padding:10px 12px;border-radius:var(--ns-r-md);background:var(--ns-wash-1);color:var(--ns-muted);font-size:var(--ns-fs-sm);line-height:1.45}
+#mapIntro .map-privacy .i{flex:0 0 auto;width:18px;height:18px;margin-top:1px;color:var(--ns-ink-2)}
+
+.map-bar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;margin-bottom:10px}
+.map-filter{display:flex;flex-wrap:wrap;gap:6px}
+.map-chip{min-height:34px;min-width:34px;padding:0 11px;border-radius:var(--ns-pill);border:1px solid var(--ns-line);background:var(--ns-surface-2);color:var(--ns-ink-2);font:inherit;font-size:var(--ns-fs-sm);font-weight:600;cursor:pointer;transition:background var(--ns-dur-1) var(--ns-ease),color var(--ns-dur-1) var(--ns-ease)}
+.map-chip:hover{background:var(--ns-surface-3)}
+.map-chip.on{background:var(--ns-accent-soft);color:var(--ns-ink);box-shadow:inset 0 0 0 1px var(--ns-accent-line)}
+.map-chip.bad{color:var(--ns-bad-text)}
+
+.map-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:0;color:var(--ns-muted);font-size:var(--ns-fs-xs)}
+.map-key{display:inline-flex;gap:6px;align-items:center;white-space:nowrap}
+.map-dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:var(--ns-muted)}
+.map-dot.on{background:#257de0}
+.map-dot.off{background:#E5484D}
+.map-dot.sz-s{width:7px;height:7px;background:var(--ns-ink-2)}
+.map-dot.sz-l{width:13px;height:13px;background:var(--ns-ink-2);margin-left:-2px}
+:root:not([data-theme=light]) .map-dot.on{background:#338ced}
+:root:not([data-theme=light]) .map-dot.off{background:#F05252}
+
+.map-holder{position:relative;border-radius:var(--ns-r-md);overflow:hidden;border:1px solid var(--ns-line);background:var(--ns-wash-1)}
+#mapBox{height:clamp(320px,52vh,560px);width:100%;background:var(--ns-wash-1)}
+/* The street tiles are a light image. In the dark theme they're turned
+   down to match the rest of the app; the dots sit in their own layer and
+   are untouched. */
+:root:not([data-theme=light]) .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.9) saturate(.8)}
+
+.map-over{position:absolute;inset:0;display:grid;place-items:center;padding:20px;background:color-mix(in srgb,var(--ns-surface) 82%,transparent);backdrop-filter:blur(2px);z-index:500;text-align:center}
+.map-over-in{max-width:34ch}
+.map-over-in b{display:block;margin-bottom:4px;color:var(--ns-ink)}
+.map-over-in span{display:block;color:var(--ns-muted);font-size:var(--ns-fs-sm);line-height:1.5}
+
+.map-note{margin:10px 0 0;color:var(--ns-muted);font-size:var(--ns-fs-sm);min-height:1em}
+.map-note.warn{color:var(--ns-warn-text)}
+.map-note.bad{color:var(--ns-bad-text)}
+
+/* Leaflet's own furniture, dressed to match. Leaflet's stylesheet is added
+   to the page after this one and some of its rules tie on specificity, so
+   these are scoped to the map's id to win outright. */
+#mapBox.leaflet-container{font:inherit;background:var(--ns-wash-1)}
+#mapBox .leaflet-popup-content-wrapper,#mapBox .leaflet-popup-tip{background:var(--ns-surface-3);color:var(--ns-ink);box-shadow:var(--ns-shadow-pop)}
+#mapBox .leaflet-popup-content{margin:10px 13px;font-size:var(--ns-fs-sm);line-height:1.5}
+#mapBox .leaflet-popup-content i{color:var(--ns-muted);font-style:normal;font-size:var(--ns-fs-xs)}
+#mapBox a.leaflet-popup-close-button{color:var(--ns-muted)}
+#mapBox .leaflet-bar{border-color:var(--ns-line)}
+#mapBox .leaflet-bar a,#mapBox .leaflet-bar a:link{background:var(--ns-surface);color:var(--ns-ink);border-bottom-color:var(--ns-line)}
+#mapBox .leaflet-bar a:hover,#mapBox .leaflet-bar a:focus{background:var(--ns-surface-2);color:var(--ns-ink)}
+#mapBox .leaflet-bar a.leaflet-disabled{background:var(--ns-surface-2);color:var(--ns-muted)}
+#mapBox .leaflet-control-attribution{background:color-mix(in srgb,var(--ns-surface) 88%,transparent);color:var(--ns-muted);font-size:10px;padding:2px 6px;border-top-left-radius:var(--ns-r-sm)}
+#mapBox .leaflet-control-attribution a{color:var(--ns-accent-text)}
+
+@media (prefers-reduced-motion: reduce){
+  .leaflet-fade-anim .leaflet-tile,.leaflet-zoom-anim .leaflet-zoom-animated{transition:none!important}
+}
+@media (max-width:640px){
+  #mapBox{height:clamp(280px,46vh,420px)}
+  .map-bar{gap:8px}
+}

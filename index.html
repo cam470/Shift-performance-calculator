@@ -333,6 +333,35 @@
         <div class="rp-list" id="rpRoutes"></div>
         <div class="rp-end"><button class="rp-display rec" id="rpDisplay" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>Display for the group</button></div>
       </section>
+
+      <!-- Map. Needs a signal: the street map and the postcode lookup both
+           come from the internet. Everything above keeps working without it. -->
+      <section class="card" id="rpMapCard">
+        <div class="card-head">
+          <h2><span class="rp-n">3</span>Map</h2>
+          <div class="rp-head-btns">
+            <button class="btn secondary sm" id="mapRefresh" type="button" hidden>Refresh</button>
+          </div>
+        </div>
+
+        <div id="mapIntro">
+          <p class="muted">See tonight's drops on a map of Birmingham. The street map and the postcode locations are fetched from the internet, so this part needs a signal.</p>
+          <p class="map-privacy"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/></svg>Postcodes are sent to postcodes.io to look up where they are. Nothing else leaves this device, and each one is only looked up once.</p>
+          <button class="btn primary" id="mapShow" type="button">Show the map</button>
+        </div>
+
+        <div id="mapWrap" hidden>
+          <div class="map-bar">
+            <div class="map-filter" id="mapFilter" role="group" aria-label="Show a route"></div>
+            <p class="map-legend" id="mapLegend"></p>
+          </div>
+          <div class="map-holder">
+            <div id="mapBox" role="application" aria-label="Map of tonight's drops"></div>
+            <div class="map-over" id="mapOver" hidden><div class="map-over-in" id="mapOverText"></div></div>
+          </div>
+          <p class="map-note" id="mapNote" role="status"></p>
+        </div>
+      </section>
     </main>
   </div>
 </div>
@@ -565,7 +594,7 @@ function showTab(t){
   updateTitle();
   if (t === "training") renderTraining();
   if (t === "ops") renderOps();
-  if (t === "routes") renderRoutes();
+  if (t === "routes"){ renderRoutes(); MAP.sync(); }
   if (t === "account") renderAccount();
   window.scrollTo(0, 0);
 }
@@ -1742,7 +1771,7 @@ $("rpProcess").addEventListener("click", () => {
   const before = day.parcelText;
   day.parcelText = t; rpCompute();
   if (!rpS){ day.parcelText = before; rpCompute(); return toast("No parcels found. Check what was pasted.", "bad"); }
-  day.open = {}; rpEditing = false; rpChanged();
+  day.open = {}; rpEditing = false; rpChanged(); MAP.refresh();
   toast(`${plural(rpS.totalParcels, "parcel", "parcels")} across ${plural(rpS.totalDrops, "drop", "drops")}`);
 });
 $("rpReplace").addEventListener("click", () => { rpEditing = true; $("rpParcels").value = ""; renderRoutes(); $("rpParcels").focus(); });
@@ -1769,7 +1798,7 @@ $("rpCopy").addEventListener("click", async () => {
 $("rpNewDay").addEventListener("click", () => {
   if (!confirm("Start a new day? This clears today's forecast.")) return;
   day = { parcelText: "", open: {} };
-  $("rpParcels").value = ""; rpEditing = false; rpCompute(); rpChanged();
+  $("rpParcels").value = ""; rpEditing = false; rpCompute(); rpChanged(); MAP.refresh();
 });
 
 /* ---------- display card to screenshot for the group ---------- */
@@ -1811,6 +1840,271 @@ window.routePlanCheck = () => ({
   routes: rpS ? rpS.routes.map(x => ({ num: x.num, parcels: x.parcels, drops: x.drops })) : [],
   text: rpS ? rpPlanText() : ""
 });
+
+/* =====================================================================
+   MAP
+   Shows tonight's drops on a street map of Birmingham.
+
+   This is the one part of the app that needs a signal: the street map
+   comes from OpenStreetMap and the postcode locations from postcodes.io.
+   Everything else on this tab keeps working without it.
+
+   Postcodes are the only thing sent out, and each one is looked up once
+   and then kept on this device, so a second shift in the same area needs
+   no lookups at all. Leaflet is served from this site, not a CDN.
+   ===================================================================== */
+const MAP = (() => {
+  const GEO_KEY = "pcGeo";                 // postcode -> [lat, lng], kept on this device
+  const SHOW_KEY = "routeMapOn";           // whether the map opens by itself next time
+  const API = "https://api.postcodes.io";
+  const BULK = 100;                        // postcodes.io takes 100 at a time
+  const KEEP = 6000;                       // most postcodes to remember
+
+  // Two colours only: on a route, and not on a route. Nine route colours
+  // can't be told apart on a map, so a picked route is shown by fading
+  // the others instead. Checked against both themes for colour blindness.
+  const INK = {
+    light: { on: "#257de0", off: "#E5484D", ring: "#FFFFFF" },
+    dark:  { on: "#338ced", off: "#F05252", ring: "#1B1920" }
+  };
+  const ink = () => INK[document.documentElement.dataset.theme === "light" ? "light" : "dark"];
+
+  let map = null, marks = [], pick = "all", built = false, busy = false, drops = [];
+
+  const norm = s => String(s || "").toUpperCase().replace(/\s+/g, "");
+  const r5 = n => Math.round(n * 1e5) / 1e5;
+  const note = (t, kind = "") => { const n = $("mapNote"); n.textContent = t; n.className = "map-note " + kind; };
+  function over(html){
+    const o = $("mapOver");
+    if (!html){ o.hidden = true; return; }
+    $("mapOverText").innerHTML = html; o.hidden = false;
+  }
+
+  function readGeo(){ try { return JSON.parse(localStorage.getItem(GEO_KEY) || "{}"); } catch (e) { return {}; } }
+  function writeGeo(g){
+    try {
+      const keys = Object.keys(g);
+      if (keys.length > KEEP){ const t = {}; keys.slice(-KEEP).forEach(k => t[k] = g[k]); g = t; }
+      localStorage.setItem(GEO_KEY, JSON.stringify(g));
+    } catch (e) {}
+    return g;
+  }
+
+  /* ---------- Leaflet, loaded from this site the first time it's needed ---------- */
+  function loadLeaflet(){
+    if (window.L) return Promise.resolve();
+    return new Promise((ok, fail) => {
+      const css = document.createElement("link");
+      css.rel = "stylesheet"; css.href = "vendor/leaflet/leaflet.css";
+      document.head.appendChild(css);
+      const js = document.createElement("script");
+      js.src = "vendor/leaflet/leaflet.js";
+      js.onload = ok;
+      js.onerror = () => fail(new Error("Couldn't load the map files"));
+      document.head.appendChild(js);
+    });
+  }
+
+  /* ---------- one dot per drop ---------- */
+  function collect(){
+    if (!rpParsed || !rpParsed.rows.length) return [];
+    const by = new Map();
+    rpParsed.rows.forEach(p => {
+      const k = p.key;
+      if (!by.has(k)) by.set(k, { key: k, district: p.district, route: p.route, parcels: 0, exact: !!p.full });
+      by.get(k).parcels += p.qty;
+    });
+    return [...by.values()];
+  }
+
+  /* ---------- look up anything we haven't seen before ---------- */
+  async function geocode(list){
+    let geo = readGeo();
+    const need = list.filter(d => geo[norm(d.key)] === undefined);
+    const exact = need.filter(d => d.exact).map(d => d.key);
+    const outs  = [...new Set(need.filter(d => !d.exact).map(d => d.key))];
+    if (!exact.length && !outs.length) return geo;
+
+    let done = 0;
+    const total = exact.length + outs.length;
+    for (let i = 0; i < exact.length; i += BULK){
+      const batch = exact.slice(i, i + BULK);
+      note(`Looking up postcodes… ${done} of ${total}`);
+      const res = await fetch(API + "/postcodes", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ postcodes: batch })
+      });
+      if (!res.ok) throw new Error("lookup failed");
+      const body = await res.json();
+      (body.result || []).forEach(x => {
+        // null is remembered too, so a postcode that doesn't exist isn't asked for again
+        geo[norm(x.query)] = x.result ? [r5(x.result.latitude), r5(x.result.longitude)] : null;
+      });
+      done += batch.length;
+    }
+    for (const o of outs){
+      note(`Looking up postcodes… ${done} of ${total}`);
+      try {
+        const res = await fetch(`${API}/outcodes/${encodeURIComponent(o)}`);
+        const body = res.ok ? await res.json() : null;
+        geo[norm(o)] = body && body.result ? [r5(body.result.latitude), r5(body.result.longitude)] : null;
+      } catch (e) { /* leave it unknown and try again next time */ }
+      done++;
+    }
+    return writeGeo(geo);
+  }
+
+  /* ---------- drawing ---------- */
+  function routeName(num){
+    const r = RPC && RPC.routes.find(x => x.num === num);
+    return r ? `Route ${r.num} ${r.name}` : "Not on a route";
+  }
+
+  function paint(){
+    const c = ink();
+    const most = drops.reduce((a, d) => Math.max(a, d.parcels), 0) || 1;
+    marks.forEach(m => {
+      const d = m.__drop;
+      const shown = pick === "all" || String(d.route) === pick;
+      const base = d.route ? c.on : c.off;
+      m.setStyle({
+        color: shown ? c.ring : base,
+        weight: shown ? 2 : 1,
+        opacity: shown ? 1 : .25,
+        fillColor: base,
+        fillOpacity: shown ? .85 : .12
+      });
+      m.setRadius(4 + 14 * Math.sqrt(d.parcels / most));
+    });
+  }
+
+  function chips(){
+    // built from the drops that actually made it onto the map, so there's
+    // never a filter that shows nothing
+    const counts = new Map();
+    marks.forEach(m => counts.set(m.__drop.route, (counts.get(m.__drop.route) || 0) + m.__drop.parcels));
+    const order = (RPC ? RPC.routes.map(r => r.num) : []).filter(n => counts.has(n));
+    let html = `<button type="button" class="map-chip${pick === "all" ? " on" : ""}" data-pick="all">All</button>`;
+    order.forEach(n => {
+      html += `<button type="button" class="map-chip${pick === String(n) ? " on" : ""}" data-pick="${n}">${n}</button>`;
+    });
+    if (counts.has(0)) html += `<button type="button" class="map-chip bad${pick === "0" ? " on" : ""}" data-pick="0">Not on a route</button>`;
+    $("mapFilter").innerHTML = html;
+    const anyOff = counts.has(0);
+    $("mapLegend").innerHTML =
+      `<span class="map-key"><i class="map-dot on"></i>On a route</span>` +
+      (anyOff ? `<span class="map-key"><i class="map-dot off"></i>Not on a route</span>` : "") +
+      `<span class="map-key"><i class="map-dot sz-s"></i><i class="map-dot sz-l"></i>Bigger dot, more parcels</span>`;
+  }
+
+  async function build(){
+    if (busy) return;
+    busy = true;
+    $("mapWrap").hidden = false;
+    $("mapIntro").hidden = true;
+    $("mapRefresh").hidden = false;
+    try { localStorage.setItem(SHOW_KEY, "1"); } catch (e) {}
+
+    drops = collect();
+    if (!drops.length){
+      over("<b>No forecast loaded</b><span>Paste the forecast in step 1 and the drops will appear here.</span>");
+      note(""); busy = false; return;
+    }
+
+    try {
+      await loadLeaflet();
+    } catch (e) {
+      over("<b>The map files didn't load</b><span>Try refreshing the page.</span>");
+      busy = false; return;
+    }
+
+    if (!map){
+      map = L.map("mapBox", { preferCanvas: true, scrollWheelZoom: false, attributionControl: true })
+            .setView([52.4800, -1.9025], 10);
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+      }).addTo(map);
+      map.on("click", () => { /* keeps taps from falling through to the card */ });
+      // Pinch and two-finger scroll still work; a one-finger drag scrolls the page.
+      map.scrollWheelZoom.disable();
+      map.on("focus", () => map.scrollWheelZoom.enable());
+      map.on("blur", () => map.scrollWheelZoom.disable());
+    }
+
+    let geo = readGeo();
+    const missing = drops.filter(d => geo[norm(d.key)] === undefined).length;
+    if (missing){
+      if (!navigator.onLine){
+        note(`No signal, so ${missing} ${missing === 1 ? "postcode hasn't" : "postcodes haven't"} been looked up yet. Showing what's already on this device.`, "warn");
+      } else {
+        over("<b>Looking up postcodes…</b>");
+        try { geo = await geocode(drops); }
+        catch (e) { note("Couldn't reach the postcode lookup. Showing what's already on this device.", "bad"); }
+      }
+    }
+    over("");
+
+    marks.forEach(m => m.remove());
+    marks = [];
+    let placed = 0, unknown = 0;
+    drops.forEach(d => {
+      const at = geo[norm(d.key)];
+      if (!at){ unknown++; return; }
+      const m = L.circleMarker(at, { radius: 6 }).addTo(map);
+      m.__drop = d;
+      m.bindPopup(`<b>${esc(d.key)}</b><br>${esc(routeName(d.route))}<br>${plural(d.parcels, "parcel", "parcels")}${d.exact ? "" : "<br><i>District only, so this is the middle of the area</i>"}`);
+      marks.push(m);
+      placed++;
+    });
+
+    paint();
+    chips();
+    if (placed){
+      if (marks.length === 1) map.setView(marks[0].getLatLng(), 14);
+      else map.fitBounds(L.latLngBounds(marks.map(m => m.getLatLng())).pad(0.12));
+      note(`${plural(placed, "drop", "drops")} on the map${unknown ? `, ${unknown} couldn't be placed` : ""}.` +
+           (navigator.onLine ? "" : " No signal, so the streets won't draw."), unknown ? "warn" : "");
+    } else {
+      over("<b>Nothing could be placed</b><span>The postcodes couldn't be looked up. Check the signal and press Refresh.</span>");
+      note("");
+    }
+    setTimeout(() => map && map.invalidateSize(), 60);
+    busy = false;
+  }
+
+  /* ---------- wiring ---------- */
+  $("mapShow").addEventListener("click", build);
+  $("mapRefresh").addEventListener("click", () => {
+    // forget the postcodes that came back empty, in case it was a bad connection
+    const g = readGeo();
+    Object.keys(g).forEach(k => { if (g[k] === null) delete g[k]; });
+    writeGeo(g);
+    build();
+  });
+  $("mapFilter").addEventListener("click", e => {
+    const b = e.target.closest("[data-pick]"); if (!b) return;
+    pick = b.dataset.pick; chips(); paint();
+  });
+  // repaint when the theme changes, so the dots keep their contrast
+  new MutationObserver(() => { if (marks.length) paint(); })
+    .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  window.addEventListener("online", () => { if (!$("mapWrap").hidden) note("Back online. Press Refresh to fill in the rest."); });
+
+  return {
+    // called when the Routes tab is drawn
+    sync(){
+      if ($("mapWrap").hidden){
+        let auto = false;
+        try { auto = localStorage.getItem(SHOW_KEY) === "1"; } catch (e) {}
+        if (auto && rpParsed && rpParsed.rows.length) build();
+        return;
+      }
+      if (map) setTimeout(() => map.invalidateSize(), 60);
+    },
+    // called when a new forecast is loaded
+    refresh(){ if (!$("mapWrap").hidden) build(); }
+  };
+})();
 
 /* =====================================================================
    FORGET DRIVER NAMES

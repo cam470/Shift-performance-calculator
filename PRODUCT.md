@@ -30,9 +30,10 @@ Built for one station's real routine rather than a generic dashboard: the FTDS g
 
 ## Capabilities and Constraints
 
-- Sections: This shift (setup, results, FTDS live, copy summary), Routes (forecast, parcels and drops per route, group display card), Training (modules, glossary, checklist, progress), Live ops (recurring and one-off tasks, issues), Account (password, staff accounts for admins).
+- Sections: This shift (setup, results, FTDS live, copy summary), Routes (forecast, parcels and drops per route, group display card, map of tonight's drops), Training (modules, glossary, checklist, progress), Live ops (recurring and one-off tasks, issues), Account (password, staff accounts for admins).
 - Plain HTML, CSS and JavaScript; no framework or build step. Firebase is used only for accounts: Firebase Authentication, the `users` list of names and roles, and each person's training progress (`training`). Shift figures, the forecast and Live ops stay on each device. Route settings live in `routes-config.js`; training text in `training-content.js`.
 - Driver names are not asked for or kept anywhere. No shift reports, notes or route records are saved.
+- The Routes map is the one part that leaves the device: postcodes from the forecast go to postcodes.io to be turned into map positions, and street tiles come from OpenStreetMap. Each postcode is looked up once and the position is then kept on the device, so repeat shifts in the same area need no lookups. The map is opened by a button, never on its own, and everything else on the tab works without it. Leaflet is served from this site rather than a CDN, so the only outbound calls are the two named above.
 - Roles: admin and staff. A preview mode shows the layout without signing in.
 - Terminology: FTDS (first-time delivery success), PPR, JDW numbers, redelivery, rejection, routes 1–9.
 - Calculations and data handling must not change as a side effect of design work.

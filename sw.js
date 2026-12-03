@@ -7,10 +7,12 @@
    - Training photos: always loaded straight from the site.
    - Firebase and font files from Google: saved the first time they load,
      so the app can still start without signal.
+   - Map tiles and the postcode lookup are left alone: the map needs a
+     signal by design, and tiles would fill the cache.
    - Anything else (Firebase sign in and database calls) is left alone.
 
    When you change the list below, bump VERSION so phones pick it up. */
-const VERSION = "v4";
+const VERSION = "v5";
 const CACHE = "shift-report-" + VERSION;
 const APP_SHELL = [
   "./",
@@ -22,7 +24,9 @@ const APP_SHELL = [
   "icons/icon.svg",
   "icons/icon-192.png",
   "icons/icon-512.png",
-  "icons/apple-touch-icon.png"
+  "icons/apple-touch-icon.png",
+  "vendor/leaflet/leaflet.js",
+  "vendor/leaflet/leaflet.css"
 ];
 
 self.addEventListener("install", event => {
