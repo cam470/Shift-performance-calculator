@@ -1896,6 +1896,8 @@ const MAP = (() => {
   let map = null, marks = [], tags = [], pick = "all", busy = false;
   let drops = [], unplaced = [], splits = {}, parts = null, moves = {};
   let editing = false, giveTo = null, undoStack = [], picked = [];
+  let halos = [], hoverOn = null, tip = null;
+  const fine = () => window.matchMedia("(hover: hover) and (pointer: fine)").matches;
 
   const norm = s => String(s || "").toUpperCase().replace(/\s+/g, "");
   const r5 = n => Math.round(n * 1e5) / 1e5;
@@ -2162,6 +2164,31 @@ const MAP = (() => {
     return r ? `Route ${r.num} ${r.name}` : "Not on a route";
   }
 
+  // Hover: the dot lifts and a small label says what it is. Only on a mouse -
+  // on a phone the same events fire on a tap and get in the way.
+  function hoverStyle(m, on){
+    const d = m.__drop;
+    m.setStyle({ weight: on ? 3 : (m.__w || 1.5), fillOpacity: on ? .95 : (m.__fo || .8) });
+    m.setRadius((m.__r || 6) + (on ? 3 : 0));
+    if (on) m.bringToFront();
+  }
+  function bindHover(m, d){
+    if (!fine()) return;
+    m.on("mouseover", () => {
+      hoverOn = m; hoverStyle(m, true);
+      if (!tip) tip = L.tooltip({ direction: "top", offset: [0, -4], className: "map-tip", opacity: 1 });
+      const pt = parts && parts.find(x => x.items.includes(d));
+      tip.setLatLng(m.getLatLng())
+         .setContent(`<b>${esc(d.key)}</b> ${plural(d.parcels, "parcel", "parcels")}${pt ? ` · ${pt.letter}` : ""}`);
+      map.openTooltip(tip);
+    });
+    m.on("mouseout", () => {
+      if (hoverOn === m) hoverOn = null;
+      hoverStyle(m, false);
+      if (tip) map.closeTooltip(tip);
+    });
+  }
+
   function bindPop(m, d){
     m.bindPopup(() => {
       const pt = parts && parts.find(x => x.items.includes(d));
@@ -2195,16 +2222,60 @@ const MAP = (() => {
        </div>`;
   }
 
+  // What's selected has to be obvious on the map, not just in the list, so
+  // each picked stop gets a ring, and where several were caught under one
+  // tap they are numbered to match the rows underneath.
+  function drawHalos(){
+    halos.forEach(h => h.remove()); halos = [];
+    if (!map || !picked.length) return;
+    const many = picked.length > 1;
+    const cs = getComputedStyle(document.documentElement);
+    const accent = cs.getPropertyValue("--ns-accent").trim() || "#B8406A";
+    const ringCol = ink().ring;
+    const spots = [];
+    picked.forEach((d, i) => {
+      const m = marks.find(x => x.__drop === d); if (!m) return;
+      const r = (m.__r || 6) + 7;
+      // a pale ring under a claret one, so the selection reads on any part
+      // of the map, dark roof or pale field
+      halos.push(L.circleMarker(d.at, { radius: r, interactive: false, color: ringCol, weight: 6, opacity: .95, fill: false }).addTo(map));
+      halos.push(L.circleMarker(d.at, { radius: r, interactive: false, color: accent, weight: 2.5, opacity: 1, fill: false }).addTo(map));
+      if (!many) return;
+      // Stops caught under one tap are often right on top of each other, so
+      // the numbers would stack too. Each one is nudged onto a free spot and
+      // joined to its stop by a thin line, so you can still tell which is which.
+      const home = map.latLngToContainerPoint(d.at);
+      let at = home.add(L.point(10, -14)), ring = 22, turn = 0;
+      while (spots.some(q => q.distanceTo(at) < 26) && ring < 110){
+        at = home.add(L.point(Math.cos(turn) * ring, Math.sin(turn) * ring - 6));
+        turn += Math.PI / 3;
+        if (turn >= Math.PI * 2 - 0.01){ turn = 0; ring += 22; }
+      }
+      spots.push(at);
+      const ll = map.containerPointToLatLng(at);
+      if (home.distanceTo(at) > 20) halos.push(L.polyline([d.at, ll], {
+        color: accent, weight: 1.5, opacity: .6, interactive: false
+      }).addTo(map));
+      halos.push(L.marker(ll, {
+        interactive: false, zIndexOffset: 900,
+        icon: L.divIcon({ className: "map-num", html: `<span>${i + 1}</span>`, iconSize: [22, 22], iconAnchor: [11, 11] })
+      }).addTo(map));
+    });
+  }
+
   function pickPanel(){
     const box = $("mapPick");
+    drawHalos();
     if (!picked.length || !editing){ box.hidden = true; box.innerHTML = ""; return; }
     box.hidden = false;
-    box.innerHTML = `<p class="op-label">${picked.length === 1 ? "This stop" : plural(picked.length, "stop here", "stops here")}</p>` +
-      picked.map(d => {
+    const many = picked.length > 1;
+    box.innerHTML = `<p class="op-label">${many ? plural(picked.length, "stop under your finger", "stops under your finger") : "This stop"}</p>` +
+      picked.map((d, i) => {
         const now = letterOf(d);
-        return `<div class="pick"><div class="pick-t"><b>${esc(d.key)}</b><span>${plural(d.parcels, "parcel", "parcels")}${now ? ` · with driver ${now}` : ""}</span></div>
+        return `<div class="pick" data-row="${i}">${many ? `<span class="pick-n">${i + 1}</span>` : ""}<div class="pick-t"><b>${esc(d.key)}</b><span>${plural(d.parcels, "parcel", "parcels")}${now ? ` · with driver ${now}` : ""}</span></div>
           <div class="pick-btns">${parts.map(pt => `<button type="button" class="edit-pick sm${now === pt.letter ? " on" : ""}" data-move="${esc(d.key)}|${pt.letter}" style="--tone:${ink().part[pt.tone]}">${pt.letter}</button>`).join("")}</div></div>`;
-      }).join("");
+      }).join("") +
+      `<button class="link quiet pick-clear" type="button" data-edit="clearpick">Clear selection</button>`;
   }
 
   function moveDrop(key, letter){
@@ -2235,6 +2306,7 @@ const MAP = (() => {
   function setEditing(on){
     editing = on;
     if (!on){ giveTo = null; picked = []; }
+    if (tip && map) map.closeTooltip(tip);
     marks.forEach(m => { if (on) m.unbindPopup(); else bindPop(m, m.__drop); });
     if (map){ map.off("click", onMapTap); if (on) map.on("click", onMapTap); }
     $("mapBox").classList.toggle("editing", on);
@@ -2253,15 +2325,19 @@ const MAP = (() => {
       const shown = pick === "all" || String(d.route) === pick;
       let fill = d.route ? c.on : c.off;
       if (parts) fill = pt ? c.part[pt.tone] : c.faint;
+      const w = shown || pt ? 1.5 : 1;
+      const fo = shown || pt ? (d.approx ? .5 : .8) : .1;
+      m.__w = w; m.__fo = fo;
       m.setStyle({
         color: shown || pt ? c.ring : fill,
-        weight: shown || pt ? 2 : 1,
-        opacity: shown || pt ? 1 : .25,
+        weight: w,
+        opacity: shown || pt ? 1 : .3,
         fillColor: fill,
-        fillOpacity: shown || pt ? (d.approx ? .55 : .85) : .12,
+        fillOpacity: fo,
         dashArray: d.approx ? "2 3" : null
       });
-      m.setRadius(4 + 14 * Math.sqrt(d.parcels / most));
+      m.__r = 4 + 14 * Math.sqrt(d.parcels / most);
+      m.setRadius(m.__r + (hoverOn === m ? 3 : 0));
     });
 
     tags.forEach(t => t.remove()); tags = [];
@@ -2393,6 +2469,7 @@ const MAP = (() => {
       }).addTo(map);
       map.on("focus", () => map.scrollWheelZoom.enable());
       map.on("blur", () => map.scrollWheelZoom.disable());
+      map.on("zoomend moveend", () => { if (picked.length) drawHalos(); });
     }
 
     let geo = readGeo();
@@ -2410,6 +2487,8 @@ const MAP = (() => {
 
     marks.forEach(m => m.remove()); marks = [];
     tags.forEach(t => t.remove()); tags = [];
+    halos.forEach(h => h.remove()); halos = [];
+    hoverOn = null; picked = [];
     unplaced = [];
     drops.forEach(d => {
       const exact = geo[norm(d.key)];
@@ -2419,7 +2498,7 @@ const MAP = (() => {
       if (!d.at){ unplaced.push(d); return; }
       const m = L.circleMarker(d.at, { radius: 6 }).addTo(map);
       m.__drop = d;
-      bindPop(m, d);
+      bindPop(m, d); bindHover(m, d);
       marks.push(m);
     });
 
@@ -2496,7 +2575,18 @@ const MAP = (() => {
     }
   });
 
+  $("mapPick").addEventListener("pointerover", e => {
+    const row = e.target.closest("[data-row]"); if (!row) return;
+    const d = picked[Number(row.dataset.row)]; if (!d) return;
+    const m = marks.find(x => x.__drop === d); if (!m) return;
+    if (hoverOn && hoverOn !== m) hoverStyle(hoverOn, false);
+    hoverOn = m; hoverStyle(m, true);
+  });
+  $("mapPick").addEventListener("pointerout", e => {
+    if (e.target.closest("[data-row]") && hoverOn){ hoverStyle(hoverOn, false); hoverOn = null; }
+  });
   $("mapPick").addEventListener("click", e => {
+    if (e.target.closest('[data-edit="clearpick"]')){ picked = []; pickPanel(); return; }
     const b = e.target.closest("[data-move]"); if (!b) return;
     const i = b.dataset.move.lastIndexOf("|");
     moveDrop(b.dataset.move.slice(0, i), b.dataset.move.slice(i + 1));

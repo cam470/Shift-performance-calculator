@@ -1382,12 +1382,19 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 :root:not([data-theme=light]) .map-dot.on{background:#338ced}
 :root:not([data-theme=light]) .map-dot.off{background:#F05252}
 
-.map-holder{position:relative;border-radius:var(--ns-r-md);overflow:hidden;border:1px solid var(--ns-line);background:var(--ns-wash-1)}
-#mapBox{height:clamp(320px,52vh,560px);width:100%;background:var(--ns-wash-1)}
-/* The street tiles are a light image. In the dark theme they're turned
-   down to match the rest of the app; the dots sit in their own layer and
-   are untouched. */
-:root:not([data-theme=light]) .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.9) saturate(.8)}
+.map-holder{position:relative;border-radius:var(--ns-r-md);overflow:hidden;background:var(--ns-wash-1);
+  box-shadow:inset 0 0 0 1px var(--ns-line)}
+#mapBox{height:clamp(340px,54vh,600px);width:100%;background:var(--ns-wash-1)}
+
+/* The street map is only the backdrop: the parcels are the subject. Both
+   themes pull the colour out of the tiles so the dots are the only strong
+   colour on screen, and the streets stay readable underneath. The dots are
+   drawn in their own layer and are untouched by this. */
+.map-holder .leaflet-tile-pane{filter:saturate(.3) contrast(.94) brightness(1.05)}
+:root:not([data-theme=light]) .map-holder .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) saturate(.25) brightness(.92) contrast(.72)}
+/* a hairline inside the frame, so dots near the edge don't look chopped off */
+.map-holder::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;
+  box-shadow:inset 0 0 0 1px var(--ns-line),inset 0 14px 22px -16px rgba(0,0,0,.28)}
 
 .map-over{position:absolute;inset:0;display:grid;place-items:center;padding:20px;background:color-mix(in srgb,var(--ns-surface) 82%,transparent);backdrop-filter:blur(2px);z-index:500;text-align:center}
 .map-over-in{max-width:34ch}
@@ -1406,12 +1413,38 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 #mapBox .leaflet-popup-content{margin:10px 13px;font-size:var(--ns-fs-sm);line-height:1.5}
 #mapBox .leaflet-popup-content i{color:var(--ns-muted);font-style:normal;font-size:var(--ns-fs-xs)}
 #mapBox a.leaflet-popup-close-button{color:var(--ns-muted)}
-#mapBox .leaflet-bar{border-color:var(--ns-line)}
-#mapBox .leaflet-bar a,#mapBox .leaflet-bar a:link{background:var(--ns-surface);color:var(--ns-ink);border-bottom-color:var(--ns-line)}
-#mapBox .leaflet-bar a:hover,#mapBox .leaflet-bar a:focus{background:var(--ns-surface-2);color:var(--ns-ink)}
-#mapBox .leaflet-bar a.leaflet-disabled{background:var(--ns-surface-2);color:var(--ns-muted)}
-#mapBox .leaflet-control-attribution{background:color-mix(in srgb,var(--ns-surface) 88%,transparent);color:var(--ns-muted);font-size:10px;padding:2px 6px;border-top-left-radius:var(--ns-r-sm)}
-#mapBox .leaflet-control-attribution a{color:var(--ns-accent-text)}
+/* Zoom buttons wear the app's own button, not Leaflet's grey box */
+#mapBox .leaflet-bar{border:0;border-radius:var(--ns-r-sm);overflow:hidden;
+  box-shadow:0 0 0 1px var(--ns-line),0 1px 3px rgba(0,0,0,.16)}
+#mapBox .leaflet-bar a,#mapBox .leaflet-bar a:link{width:32px;height:32px;line-height:32px;border:0;
+  background:color-mix(in srgb,var(--ns-surface) 92%,transparent);color:var(--ns-ink-2);font-size:17px;font-weight:500;
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);transition:background var(--ns-dur-1) var(--ns-ease),color var(--ns-dur-1) var(--ns-ease)}
+#mapBox .leaflet-bar a + a{box-shadow:inset 0 1px 0 var(--ns-line)}
+#mapBox .leaflet-bar a:hover,#mapBox .leaflet-bar a:focus{background:var(--ns-surface);color:var(--ns-ink)}
+#mapBox .leaflet-bar a.leaflet-disabled{background:color-mix(in srgb,var(--ns-surface) 70%,transparent);color:var(--ns-muted)}
+#mapBox .leaflet-control-attribution{background:color-mix(in srgb,var(--ns-surface) 80%,transparent);color:var(--ns-muted);
+  font-size:10px;line-height:1.6;padding:1px 7px;border-radius:var(--ns-r-sm) 0 0 0;
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+#mapBox .leaflet-control-attribution a{color:var(--ns-muted);text-decoration:underline;text-underline-offset:2px}
+#mapBox .leaflet-control-attribution a:hover{color:var(--ns-ink-2)}
+#mapBox .leaflet-control-attribution svg{display:none}
+#mapBox .leaflet-control{margin:10px}
+
+/* hover label on a stop */
+#mapBox .map-tip{background:var(--ns-surface-3);color:var(--ns-ink);border:1px solid var(--ns-line);
+  border-radius:var(--ns-r-sm);padding:4px 8px;font-size:var(--ns-fs-xs);font-weight:500;white-space:nowrap;
+  box-shadow:var(--ns-shadow-pop)}
+#mapBox .map-tip b{font-weight:700}
+#mapBox .map-tip::before{display:none}
+
+/* the ring round a selected stop, and its number when a tap caught several */
+#mapBox .halo{filter:drop-shadow(0 0 3px color-mix(in srgb,var(--ns-accent) 55%,transparent))}
+.map-num span{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;
+  background:var(--ns-accent);color:#fff;font:700 11px/1 Archivo,system-ui,sans-serif;
+  box-shadow:0 0 0 2px var(--ns-surface)}
+.pick-n{flex:0 0 auto;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;
+  background:var(--ns-accent);color:#fff;font-size:11px;font-weight:700}
+.pick-clear{margin-top:8px}
 
 @media (prefers-reduced-motion: reduce){
   .leaflet-fade-anim .leaflet-tile,.leaflet-zoom-anim .leaflet-zoom-animated{transition:none!important}
@@ -1476,8 +1509,10 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 .map-edit .part-note{margin:9px 0}
 #mapBox.editing{cursor:crosshair}
 #mapBox.editing .leaflet-interactive{cursor:crosshair}
-.pick{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;padding:8px 0}
+.pick{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:9px 0}
+.pick-t{flex:1 1 140px;min-width:0}
+.pick-btns{margin-left:auto}
 .pick + .pick{border-top:1px solid var(--ns-line)}
-.pick-t b{display:block;font-size:var(--ns-fs-sm)}
+.pick-t b{display:block;font-size:var(--ns-fs-sm);font-variant-numeric:tabular-nums}
 .pick-t span{display:block;color:var(--ns-muted);font-size:var(--ns-fs-xs)}
 .pick-btns{display:flex;flex-wrap:wrap;gap:6px}
