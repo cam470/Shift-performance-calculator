@@ -356,11 +356,14 @@
             <div class="map-filter" id="mapFilter" role="group" aria-label="Show a route"></div>
             <p class="map-legend" id="mapLegend"></p>
           </div>
+          <div class="map-split" id="mapSplit" hidden></div>
           <div class="map-holder">
             <div id="mapBox" role="application" aria-label="Map of tonight's drops"></div>
             <div class="map-over" id="mapOver" hidden><div class="map-over-in" id="mapOverText"></div></div>
           </div>
           <p class="map-note" id="mapNote" role="status"></p>
+          <div id="mapMissing" hidden></div>
+          <div id="mapParts" hidden></div>
         </div>
       </section>
     </main>
@@ -1786,6 +1789,8 @@ $("routesView").addEventListener("click", e => {
 function rpPlanText(){
   const lines = [`Routes for ${prettyDate(today(), { weekday: "long", day: "numeric", month: "long" })}`, ""];
   rpS.routes.filter(x => x.parcels).forEach(x => lines.push(`Route ${x.num} ${x.r.name}: ${plural(x.parcels, "parcel", "parcels")}, ${plural(x.drops, "drop", "drops")}`));
+  const sp = (typeof MAP !== "undefined" && MAP.splitLines) ? MAP.splitLines() : [];
+  if (sp.length) lines.push("", ...sp);
   lines.push("", `Total: ${plural(rpS.totalParcels, "parcel", "parcels")}, ${plural(rpS.totalDrops, "drop", "drops")}`);
   if (rpS.unassigned.parcels) lines.push(`Not on a route: ${plural(rpS.unassigned.parcels, "parcel", "parcels")}`);
   return lines.join("\n");
@@ -1855,30 +1860,41 @@ window.routePlanCheck = () => ({
 const MAP = (() => {
   const GEO_KEY = "pcGeo";                 // postcode -> [lat, lng], kept on this device
   const SHOW_KEY = "routeMapOn";           // whether the map opens by itself next time
+  const SPLIT_KEY = "preview:routeSplits";         // route number -> how many drivers
   const API = "https://api.postcodes.io";
   const BULK = 100;                        // postcodes.io takes 100 at a time
   const KEEP = 6000;                       // most postcodes to remember
+  const MAX_PARTS = 8;
 
-  // Two colours only: on a route, and not on a route. Nine route colours
-  // can't be told apart on a map, so a picked route is shown by fading
-  // the others instead. Checked against both themes for colour blindness.
+  /* Colour does one job at a time.
+     Normally: on a route, and not on a route. Nine route colours can't be
+     told apart on a map, so a picked route is shown by fading the others.
+     When a route is split, its parts take the three colours below, which
+     were checked all-against-all for contrast and colour blindness in both
+     themes. Three is the honest limit, so the colours repeat past that and
+     every part also carries a letter on the map - the letter is what
+     actually identifies a part, the colour just makes it quick to see. */
   const INK = {
-    light: { on: "#257de0", off: "#E5484D", ring: "#FFFFFF" },
-    dark:  { on: "#338ced", off: "#F05252", ring: "#1B1920" }
+    light: { on: "#257de0", off: "#E5484D", ring: "#FFFFFF", faint: "#9AA0AC",
+             part: ["#257de0", "#f47230", "#00b894"] },
+    dark:  { on: "#338ced", off: "#F05252", ring: "#1B1920", faint: "#6E7380",
+             part: ["#338ced", "#e76624", "#00a888"] }
   };
   const ink = () => INK[document.documentElement.dataset.theme === "light" ? "light" : "dark"];
 
-  let map = null, marks = [], pick = "all", built = false, busy = false, drops = [];
+  let map = null, marks = [], tags = [], pick = "all", busy = false;
+  let drops = [], unplaced = [], splits = {}, parts = null;
 
   const norm = s => String(s || "").toUpperCase().replace(/\s+/g, "");
   const r5 = n => Math.round(n * 1e5) / 1e5;
-  const note = (t, kind = "") => { const n = $("mapNote"); n.textContent = t; n.className = "map-note " + kind; };
+  const LETTER = i => String.fromCharCode(65 + i);
+
+  function note(html, kind = ""){ const n = $("mapNote"); n.innerHTML = html; n.className = "map-note " + kind; }
   function over(html){
     const o = $("mapOver");
     if (!html){ o.hidden = true; return; }
     $("mapOverText").innerHTML = html; o.hidden = false;
   }
-
   function readGeo(){ try { return JSON.parse(localStorage.getItem(GEO_KEY) || "{}"); } catch (e) { return {}; } }
   function writeGeo(g){
     try {
@@ -1888,6 +1904,8 @@ const MAP = (() => {
     } catch (e) {}
     return g;
   }
+  function readSplits(){ try { return JSON.parse(localStorage.getItem(SPLIT_KEY) || "{}"); } catch (e) { return {}; } }
+  function writeSplits(){ try { localStorage.setItem(SPLIT_KEY, JSON.stringify(splits)); } catch (e) {} }
 
   /* ---------- Leaflet, loaded from this site the first time it's needed ---------- */
   function loadLeaflet(){
@@ -1916,18 +1934,20 @@ const MAP = (() => {
     return [...by.values()];
   }
 
-  /* ---------- look up anything we haven't seen before ---------- */
+  /* ---------- look up anything we haven't seen before ----------
+     A postcode that comes back empty (a typo, or one that has been retired
+     and isn't in the lookup any more) falls back to the middle of its
+     district, so the drop still shows instead of quietly vanishing. */
   async function geocode(list){
     let geo = readGeo();
-    const need = list.filter(d => geo[norm(d.key)] === undefined);
-    const exact = need.filter(d => d.exact).map(d => d.key);
-    const outs  = [...new Set(need.filter(d => !d.exact).map(d => d.key))];
-    if (!exact.length && !outs.length) return geo;
+    const exact = list.filter(d => d.exact && geo[norm(d.key)] === undefined).map(d => d.key);
+    const outs = new Set(list.filter(d => !d.exact && geo[norm(d.district)] === undefined).map(d => d.district));
 
-    let done = 0;
-    const total = exact.length + outs.length;
     const batches = [];
     for (let i = 0; i < exact.length; i += BULK) batches.push(exact.slice(i, i + BULK));
+    let done = 0;
+    const total = exact.length + outs.size;
+    if (total) note(`Looking up postcodes… 0 of ${total}`);
 
     // A busy night is 1,500-odd postcodes, which is 16 batches. Waiting for
     // each one in turn is slow on a phone with half a bar, so a few run at
@@ -1935,7 +1955,6 @@ const MAP = (() => {
     // service we don't pay for.
     const LANES = 3;
     let next = 0;
-    note(`Looking up postcodes… 0 of ${total}`);
     async function lane(){
       while (next < batches.length){
         const batch = batches[next++];
@@ -1946,7 +1965,6 @@ const MAP = (() => {
         if (!res.ok) throw new Error("lookup failed");
         const body = await res.json();
         (body.result || []).forEach(x => {
-          // null is remembered too, so a postcode that doesn't exist isn't asked for again
           geo[norm(x.query)] = x.result ? [r5(x.result.latitude), r5(x.result.longitude)] : null;
         });
         done += batch.length;
@@ -1954,16 +1972,139 @@ const MAP = (() => {
       }
     }
     await Promise.all(Array.from({ length: Math.min(LANES, batches.length) }, lane));
-    for (const o of outs){
-      note(`Looking up postcodes… ${done} of ${total}`);
+
+    // anything that came back empty falls back to its district
+    list.forEach(d => { if (d.exact && geo[norm(d.key)] === null && geo[norm(d.district)] === undefined) outs.add(d.district); });
+
+    for (const o of [...outs]){
       try {
         const res = await fetch(`${API}/outcodes/${encodeURIComponent(o)}`);
         const body = res.ok ? await res.json() : null;
         geo[norm(o)] = body && body.result ? [r5(body.result.latitude), r5(body.result.longitude)] : null;
       } catch (e) { /* leave it unknown and try again next time */ }
       done++;
+      note(`Looking up postcodes… ${done} of ${total}`);
     }
     return writeGeo(geo);
+  }
+
+  /* ---------- splitting a route between drivers ----------
+     Whole districts go to one driver wherever the route has enough of them,
+     because "you take B20, B23 and B44" is something you can say out loud.
+     Only when a route hasn't got enough districts to go round - route 6 is
+     B29 and nothing else - is a district itself divided, and the split is
+     then drawn on the map because it can't be described in words. */
+  const KX = Math.cos(52.48 * Math.PI / 180);          // Birmingham: 1 deg of longitude is shorter than 1 of latitude
+  const gap = (a, b) => { const dx = (a.x - b.x) * KX, dy = a.y - b.y; return dx * dx + dy * dy; };
+
+  function cluster(points, k){
+    // points: { x: lng, y: lat, w: parcels, items: [...] }
+    if (points.length <= k) return points.map(p => [p]);
+    // seeds: start from the heaviest, then keep picking the one furthest from any seed
+    const seeds = [points.reduce((a, b) => (b.w > a.w ? b : a))];
+    while (seeds.length < k){
+      let best = null, bestD = -1;
+      points.forEach(p => {
+        if (seeds.includes(p)) return;
+        const d = Math.min(...seeds.map(s => gap(p, s))) * Math.sqrt(p.w || 1);
+        if (d > bestD){ bestD = d; best = p; }
+      });
+      if (!best) break;
+      seeds.push(best);
+    }
+    let mid = seeds.map(s => ({ x: s.x, y: s.y }));
+    let groups = [];
+    for (let pass = 0; pass < 40; pass++){
+      groups = mid.map(() => []);
+      points.forEach(p => {
+        let bi = 0, bd = Infinity;
+        mid.forEach((m, i) => { const d = gap(p, m); if (d < bd){ bd = d; bi = i; } });
+        groups[bi].push(p);
+      });
+      let moved = false;
+      mid = groups.map((g, i) => {
+        if (!g.length) return mid[i];
+        const w = g.reduce((a, p) => a + (p.w || 1), 0) || 1;
+        const nx = g.reduce((a, p) => a + p.x * (p.w || 1), 0) / w;
+        const ny = g.reduce((a, p) => a + p.y * (p.w || 1), 0) / w;
+        if (Math.abs(nx - mid[i].x) > 1e-7 || Math.abs(ny - mid[i].y) > 1e-7) moved = true;
+        return { x: nx, y: ny };
+      });
+      if (!moved) break;
+    }
+
+    // even the loads out by handing over whichever edge piece is cheapest to move
+    const load = g => g.reduce((a, p) => a + (p.w || 1), 0);
+    const target = load(points) / k;
+    for (let pass = 0; pass < 300; pass++){
+      const sums = groups.map(load);
+      let hi = 0, lo = 0;
+      sums.forEach((s, i) => { if (s > sums[hi]) hi = i; if (s < sums[lo]) lo = i; });
+      if (hi === lo || (sums[hi] - sums[lo]) / target <= 0.12) break;
+      if (groups[hi].length <= 1) break;
+      let move = null, cost = Infinity;
+      groups[hi].forEach(p => {
+        const c = gap(p, mid[lo]) - gap(p, mid[hi]);
+        // don't make the imbalance worse the other way
+        if (sums[lo] + (p.w || 1) > sums[hi]) return;
+        if (c < cost){ cost = c; move = p; }
+      });
+      if (!move) break;
+      groups[hi].splice(groups[hi].indexOf(move), 1);
+      groups[lo].push(move);
+      [hi, lo].forEach(i => {
+        const g = groups[i]; if (!g.length) return;
+        const w = load(g) || 1;
+        mid[i] = { x: g.reduce((a, p) => a + p.x * (p.w || 1), 0) / w, y: g.reduce((a, p) => a + p.y * (p.w || 1), 0) / w };
+      });
+    }
+    return groups.filter(g => g.length);
+  }
+
+  function buildParts(num, want){
+    const mine = marks.map(m => m.__drop).filter(d => d.route === num && d.at);
+    if (want < 2 || mine.length < 2) return null;
+    const k = Math.min(want, mine.length);
+
+    // one point per district where there are enough districts to go round
+    const byD = new Map();
+    mine.forEach(d => {
+      if (!byD.has(d.district)) byD.set(d.district, { x: 0, y: 0, w: 0, items: [], key: d.district });
+      const g = byD.get(d.district);
+      g.items.push(d); g.w += d.parcels;
+      g.x += d.at[1] * d.parcels; g.y += d.at[0] * d.parcels;
+    });
+    let whole = byD.size >= k;
+    let points;
+    if (whole){
+      points = [...byD.values()].map(g => ({ x: g.x / (g.w || 1), y: g.y / (g.w || 1), w: g.w, items: g.items, key: g.key }));
+    } else {
+      points = mine.map(d => ({ x: d.at[1], y: d.at[0], w: d.parcels, items: [d], key: d.key }));
+    }
+
+    const groups = cluster(points, k);
+    const out = groups.map(g => {
+      const items = g.flatMap(p => p.items);
+      const districts = [...new Set(items.map(d => d.district))].sort();
+      const w = items.reduce((a, d) => a + d.parcels, 0);
+      const cx = items.reduce((a, d) => a + d.at[1], 0) / items.length;
+      const cy = items.reduce((a, d) => a + d.at[0], 0) / items.length;
+      return { items, districts, parcels: w, dropCount: items.length, cx, cy };
+    }).sort((a, b) => a.cx - b.cx);                     // west to east, so neighbours differ in colour
+    out.forEach((pt, i) => { pt.letter = LETTER(i); pt.tone = i % 3; });
+    // a district appearing in more than one part is shared, worth saying out loud
+    const seen = new Map();
+    out.forEach(pt => pt.districts.forEach(d => seen.set(d, (seen.get(d) || 0) + 1)));
+    out.forEach(pt => pt.shared = pt.districts.filter(d => seen.get(d) > 1));
+    out.whole = whole;
+    return out;
+  }
+
+  function currentSplit(){
+    const n = Number(pick);
+    if (!pick || pick === "all" || !n) return null;
+    const want = splits[n] || 1;
+    return want > 1 ? buildParts(n, want) : null;
   }
 
   /* ---------- drawing ---------- */
@@ -1975,38 +2116,105 @@ const MAP = (() => {
   function paint(){
     const c = ink();
     const most = drops.reduce((a, d) => Math.max(a, d.parcels), 0) || 1;
+    const partOf = new Map();
+    if (parts) parts.forEach(pt => pt.items.forEach(d => partOf.set(d, pt)));
+
     marks.forEach(m => {
       const d = m.__drop;
+      const pt = partOf.get(d);
       const shown = pick === "all" || String(d.route) === pick;
-      const base = d.route ? c.on : c.off;
+      let fill = d.route ? c.on : c.off;
+      if (parts) fill = pt ? c.part[pt.tone] : c.faint;
       m.setStyle({
-        color: shown ? c.ring : base,
-        weight: shown ? 2 : 1,
-        opacity: shown ? 1 : .25,
-        fillColor: base,
-        fillOpacity: shown ? .85 : .12
+        color: shown || pt ? c.ring : fill,
+        weight: shown || pt ? 2 : 1,
+        opacity: shown || pt ? 1 : .25,
+        fillColor: fill,
+        fillOpacity: shown || pt ? (d.approx ? .55 : .85) : .12,
+        dashArray: d.approx ? "2 3" : null
       });
       m.setRadius(4 + 14 * Math.sqrt(d.parcels / most));
+    });
+
+    tags.forEach(t => t.remove()); tags = [];
+    if (parts && map) parts.forEach(pt => {
+      tags.push(L.marker([pt.cy, pt.cx], {
+        interactive: false,
+        icon: L.divIcon({ className: "map-tag", html: `<span style="--tone:${c.part[pt.tone]}">${pt.letter}</span>`, iconSize: [30, 30] })
+      }).addTo(map));
     });
   }
 
   function chips(){
-    // built from the drops that actually made it onto the map, so there's
-    // never a filter that shows nothing
     const counts = new Map();
     marks.forEach(m => counts.set(m.__drop.route, (counts.get(m.__drop.route) || 0) + m.__drop.parcels));
     const order = (RPC ? RPC.routes.map(r => r.num) : []).filter(n => counts.has(n));
     let html = `<button type="button" class="map-chip${pick === "all" ? " on" : ""}" data-pick="all">All</button>`;
     order.forEach(n => {
-      html += `<button type="button" class="map-chip${pick === String(n) ? " on" : ""}" data-pick="${n}">${n}</button>`;
+      const s = splits[n] > 1 ? `<i class="map-split-n">${splits[n]}</i>` : "";
+      html += `<button type="button" class="map-chip${pick === String(n) ? " on" : ""}" data-pick="${n}">${n}${s}</button>`;
     });
     if (counts.has(0)) html += `<button type="button" class="map-chip bad${pick === "0" ? " on" : ""}" data-pick="0">Not on a route</button>`;
     $("mapFilter").innerHTML = html;
+
+    // the split control only makes sense with one route in front of you
+    const n = Number(pick);
+    const box = $("mapSplit");
+    if (!n || pick === "all"){ box.hidden = true; }
+    else {
+      const want = splits[n] || 1;
+      box.hidden = false;
+      box.innerHTML = `<span class="map-split-l">Drivers on route ${n}</span>
+        <span class="stepper sm"><button type="button" data-drivers="-1" aria-label="One less driver"${want <= 1 ? " disabled" : ""}>−</button><b>${want}</b><button type="button" data-drivers="1" aria-label="One more driver"${want >= MAX_PARTS ? " disabled" : ""}>+</button></span>`;
+    }
+
     const anyOff = counts.has(0);
-    $("mapLegend").innerHTML =
-      `<span class="map-key"><i class="map-dot on"></i>On a route</span>` +
-      (anyOff ? `<span class="map-key"><i class="map-dot off"></i>Not on a route</span>` : "") +
-      `<span class="map-key"><i class="map-dot sz-s"></i><i class="map-dot sz-l"></i>Bigger dot, more parcels</span>`;
+    const anyApprox = marks.some(m => m.__drop.approx);
+    if (parts){
+      $("mapLegend").innerHTML = parts.map(pt =>
+        `<span class="map-key"><i class="map-dot" style="background:${ink().part[pt.tone]}"></i><b>${pt.letter}</b> ${plural(pt.parcels, "parcel", "parcels")} · ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"}</span>`).join("");
+    } else {
+      $("mapLegend").innerHTML =
+        `<span class="map-key"><i class="map-dot on"></i>On a route</span>` +
+        (anyOff ? `<span class="map-key"><i class="map-dot off"></i>Not on a route</span>` : "") +
+        (anyApprox ? `<span class="map-key"><i class="map-dot approx"></i>District only</span>` : "") +
+        `<span class="map-key"><i class="map-dot sz-s"></i><i class="map-dot sz-l"></i>Bigger dot, more parcels</span>`;
+    }
+  }
+
+  function splitTable(){
+    const box = $("mapParts");
+    if (!parts){ box.hidden = true; box.innerHTML = ""; return; }
+    box.hidden = false;
+    const n = Number(pick);
+    box.innerHTML = `<p class="op-label">Route ${n} between ${parts.length} drivers</p>` +
+      `<div class="part-list">` + parts.map(pt => `
+        <div class="part">
+          <span class="part-tag" style="--tone:${ink().part[pt.tone]}">${pt.letter}</span>
+          <div class="part-t"><b>${plural(pt.parcels, "parcel", "parcels")} · ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"}</b>
+          <span>${parts.whole ? esc(pt.districts.join(", ")) : "Part of " + esc(pt.districts.join(", "))}</span></div>
+        </div>`).join("") + `</div>` +
+      (parts.whole ? `<p class="part-note">Each driver gets whole postcode districts.</p>`
+                   : `<p class="part-note">This route hasn't enough districts to go round, so the area itself is divided. Use the map to show who takes what.</p>`);
+  }
+
+  function showUnplaced(){
+    const box = $("mapMissing");
+    box.hidden = !box.hidden;
+    if (box.hidden){ box.innerHTML = ""; return; }
+    box.innerHTML = `<p class="op-label">Couldn't be placed</p><ul class="miss-list">` +
+      unplaced.map(d => `<li><b>${esc(d.key)}</b><span>${plural(d.parcels, "parcel", "parcels")} · ${esc(routeName(d.route))}</span></li>`).join("") +
+      `</ul><p class="part-note">The lookup doesn't recognise these, and neither does their district. Usually a typo in the forecast.</p>`;
+  }
+
+  function setNote(placed){
+    const bits = [`${plural(placed, "drop", "drops")} on the map`];
+    const approx = marks.filter(m => m.__drop.approx).length;
+    if (approx) bits.push(`${approx} placed by district only`);
+    let html = esc(bits.join(", ")) + ".";
+    if (unplaced.length) html += ` <button class="link" type="button" id="mapMissBtn">${plural(unplaced.length, "couldn't be placed", "couldn't be placed")}</button>`;
+    if (!navigator.onLine) html += " No signal, so the streets won't draw.";
+    note(html, unplaced.length ? "warn" : "");
   }
 
   async function build(){
@@ -2016,66 +2224,64 @@ const MAP = (() => {
     $("mapIntro").hidden = true;
     $("mapRefresh").hidden = false;
     try { localStorage.setItem(SHOW_KEY, "1"); } catch (e) {}
+    $("mapMissing").hidden = true; $("mapMissing").innerHTML = "";
 
     drops = collect();
     if (!drops.length){
       over("<b>No forecast loaded</b><span>Paste the forecast in step 1 and the drops will appear here.</span>");
       note(""); busy = false; return;
     }
-
-    try {
-      await loadLeaflet();
-    } catch (e) {
-      over("<b>The map files didn't load</b><span>Try refreshing the page.</span>");
-      busy = false; return;
-    }
+    try { await loadLeaflet(); }
+    catch (e){ over("<b>The map files didn't load</b><span>Try refreshing the page.</span>"); busy = false; return; }
 
     if (!map){
-      map = L.map("mapBox", { preferCanvas: true, scrollWheelZoom: false, attributionControl: true })
+      map = L.map("mapBox", { preferCanvas: true, scrollWheelZoom: false })
             .setView([52.4800, -1.9025], 10);
       L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
       }).addTo(map);
-      map.on("click", () => { /* keeps taps from falling through to the card */ });
-      // Pinch and two-finger scroll still work; a one-finger drag scrolls the page.
-      map.scrollWheelZoom.disable();
       map.on("focus", () => map.scrollWheelZoom.enable());
       map.on("blur", () => map.scrollWheelZoom.disable());
     }
 
     let geo = readGeo();
-    const missing = drops.filter(d => geo[norm(d.key)] === undefined).length;
-    if (missing){
+    const unknown = drops.filter(d => geo[norm(d.key)] === undefined && geo[norm(d.district)] === undefined).length;
+    if (unknown){
       if (!navigator.onLine){
-        note(`No signal, so ${missing} ${missing === 1 ? "postcode hasn't" : "postcodes haven't"} been looked up yet. Showing what's already on this device.`, "warn");
+        note(`No signal, so ${unknown} ${unknown === 1 ? "postcode hasn't" : "postcodes haven't"} been looked up yet. Showing what's already on this device.`, "warn");
       } else {
         over("<b>Looking up postcodes…</b>");
         try { geo = await geocode(drops); }
-        catch (e) { note("Couldn't reach the postcode lookup. Showing what's already on this device.", "bad"); }
+        catch (e){ note("Couldn't reach the postcode lookup. Showing what's already on this device.", "bad"); }
       }
     }
     over("");
 
-    marks.forEach(m => m.remove());
-    marks = [];
-    let placed = 0, unknown = 0;
+    marks.forEach(m => m.remove()); marks = [];
+    tags.forEach(t => t.remove()); tags = [];
+    unplaced = [];
     drops.forEach(d => {
-      const at = geo[norm(d.key)];
-      if (!at){ unknown++; return; }
-      const m = L.circleMarker(at, { radius: 6 }).addTo(map);
+      const exact = geo[norm(d.key)];
+      const rough = geo[norm(d.district)];
+      d.at = exact || rough || null;
+      d.approx = !exact && !!rough;
+      if (!d.at){ unplaced.push(d); return; }
+      const m = L.circleMarker(d.at, { radius: 6 }).addTo(map);
       m.__drop = d;
-      m.bindPopup(`<b>${esc(d.key)}</b><br>${esc(routeName(d.route))}<br>${plural(d.parcels, "parcel", "parcels")}${d.exact ? "" : "<br><i>District only, so this is the middle of the area</i>"}`);
+      m.bindPopup(() => {
+        const pt = parts && parts.find(x => x.items.includes(d));
+        return `<b>${esc(d.key)}</b><br>${esc(routeName(d.route))}${pt ? ` · driver ${pt.letter}` : ""}<br>${plural(d.parcels, "parcel", "parcels")}` +
+               (d.approx ? `<br><i>Not in the lookup, so this is the middle of ${esc(d.district)}</i>` : "");
+      });
       marks.push(m);
-      placed++;
     });
 
-    paint();
-    chips();
-    if (placed){
+    parts = currentSplit();
+    paint(); chips(); splitTable();
+    if (marks.length){
       if (marks.length === 1) map.setView(marks[0].getLatLng(), 14);
       else map.fitBounds(L.latLngBounds(marks.map(m => m.getLatLng())).pad(0.12));
-      note(`${plural(placed, "drop", "drops")} on the map${unknown ? `, ${unknown} couldn't be placed` : ""}.` +
-           (navigator.onLine ? "" : " No signal, so the streets won't draw."), unknown ? "warn" : "");
+      setNote(marks.length);
     } else {
       over("<b>Nothing could be placed</b><span>The postcodes couldn't be looked up. Check the signal and press Refresh.</span>");
       note("");
@@ -2084,10 +2290,19 @@ const MAP = (() => {
     busy = false;
   }
 
+  function reflow(){
+    parts = currentSplit();
+    paint(); chips(); splitTable();
+    if (parts && map){
+      const pts = parts.flatMap(pt => pt.items).map(d => d.at);
+      if (pts.length > 1) map.fitBounds(L.latLngBounds(pts).pad(0.15));
+    }
+  }
+
   /* ---------- wiring ---------- */
+  splits = readSplits();
   $("mapShow").addEventListener("click", build);
   $("mapRefresh").addEventListener("click", () => {
-    // forget the postcodes that came back empty, in case it was a bad connection
     const g = readGeo();
     Object.keys(g).forEach(k => { if (g[k] === null) delete g[k]; });
     writeGeo(g);
@@ -2095,15 +2310,21 @@ const MAP = (() => {
   });
   $("mapFilter").addEventListener("click", e => {
     const b = e.target.closest("[data-pick]"); if (!b) return;
-    pick = b.dataset.pick; chips(); paint();
+    pick = b.dataset.pick; reflow();
   });
-  // repaint when the theme changes, so the dots keep their contrast
-  new MutationObserver(() => { if (marks.length) paint(); })
+  $("mapSplit").addEventListener("click", e => {
+    const b = e.target.closest("[data-drivers]"); if (!b) return;
+    const n = Number(pick); if (!n) return;
+    const want = Math.max(1, Math.min(MAX_PARTS, (splits[n] || 1) + Number(b.dataset.drivers)));
+    if (want > 1) splits[n] = want; else delete splits[n];
+    writeSplits(); reflow();
+  });
+  $("mapNote").addEventListener("click", e => { if (e.target.id === "mapMissBtn") showUnplaced(); });
+  new MutationObserver(() => { if (marks.length){ paint(); chips(); splitTable(); } })
     .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   window.addEventListener("online", () => { if (!$("mapWrap").hidden) note("Back online. Press Refresh to fill in the rest."); });
 
   return {
-    // called when the Routes tab is drawn
     sync(){
       if ($("mapWrap").hidden){
         let auto = false;
@@ -2113,8 +2334,18 @@ const MAP = (() => {
       }
       if (map) setTimeout(() => map.invalidateSize(), 60);
     },
-    // called when a new forecast is loaded
-    refresh(){ if (!$("mapWrap").hidden) build(); }
+    refresh(){ if (!$("mapWrap").hidden) build(); },
+    // used by Copy routes, so the group is told about any split
+    splitLines(){
+      const out = [];
+      Object.keys(splits).map(Number).sort((a, b) => a - b).forEach(n => {
+        const p = buildParts(n, splits[n]);
+        if (!p) return;
+        out.push(`Route ${n} split between ${p.length} drivers:`);
+        p.forEach(pt => out.push(`  ${pt.letter}: ${plural(pt.parcels, "parcel", "parcels")}, ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"} — ${p.whole ? pt.districts.join(", ") : "part of " + pt.districts.join(", ") + " (see the map)"}`));
+      });
+      return out;
+    }
   };
 })();
 

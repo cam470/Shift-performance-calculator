@@ -8,11 +8,12 @@ map can be tried on a real phone before it goes live.
 
 Differences from the branch, for this copy only:
 - no service worker (it would share the live app's offline cache)
-- the shift draft, Live ops and forecast are saved under `preview:` keys, so
-  testing here cannot overwrite a real shift
+- the shift draft, Live ops, forecast and route splits are saved under
+  `preview:` keys, so testing here cannot overwrite a real shift
 - training photos are read from the live folder, so they aren't duplicated
 
 Training progress still writes to the real Firebase record, so don't tick off
 training modules in here.
 
-Delete this whole folder once the map is merged.
+Rebuild with /tmp/mkpreview.sh after changing the branch. Delete this whole
+folder once the map is merged.
