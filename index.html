@@ -1646,8 +1646,11 @@ function rpParseParcels(text, cfg){
     const toks = rest.split(/[\s,;|]+/).filter(Boolean);
     const hi = toks.findIndex(t => OUT_RE.test(t));
     if (hi > -1){ half = toks[hi]; toks.splice(hi, 1); }
-    const qi = toks.findIndex(t => /^\d+(\.\d+)?$/.test(t));
-    if (qi > -1) qty = Number(toks[qi]);
+    // Quantity is the last column, so take the last bare number: a leading
+    // row-number column is then ignored instead of being read as the quantity.
+    // Parcels are whole items, so round and never go below zero.
+    const nums = toks.filter(t => /^\d+(\.\d+)?$/.test(t));
+    if (nums.length) qty = Math.max(0, Math.round(Number(nums[nums.length - 1])));
     if (!full && !half){
       if (!/POSTCODE|JDW|QUANTIT|WAYBILL/.test(line.toUpperCase())) bad.push({ line: i + 1, text: line });
       return;                                                            // header rows are skipped quietly
