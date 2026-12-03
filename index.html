@@ -627,6 +627,9 @@ function summaryForCopy(){
   return [
     `${date ? date + ", " : ""}${shift} shift`,
     "",
+    `FTDS: ${has(c.ftds) ? c.ftds.toFixed(2) + "%" : "Not entered"} (target 98%)`,
+    `Redeliveries: ${num(fmtInt(c.red))}${has(c.max98) ? ` of ${num(fmtInt(c.max98))} allowed at 98%` : ""}`,
+    "",
     `Planned Volume: ${num(fmtInt(c.pv))}`,
     `Actual Volume: ${num(fmtInt(c.av))}`,
     `Volume Variance: ${num(signed(c.volVar, 0))}`,
