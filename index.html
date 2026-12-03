@@ -489,7 +489,11 @@ function render(){
   syncVolLink();
   const c = compute();
   setKpi("vol", c.volVar, fmtInt(c.pv), fmtInt(c.av), 0, volTone(c.volVar));
-  setKpi("ppr", c.pprVar, fmt1(c.planPpr), fmt1(c.actualPpr), 1);
+  // PPR variance is shown neutral: a higher or lower parcels-per-round isn't
+  // good or bad on its own (more parcels on fewer drivers can be the risk, not
+  // the win), and the design keeps green/red for status only. The +/− sign
+  // still shows the direction.
+  setKpi("ppr", c.pprVar, fmt1(c.planPpr), fmt1(c.actualPpr), 1, "flat");
   setKpi("drv", c.drvVar, fmtInt(c.pd), fmtInt(c.ad), 0);
   setBars("vol", c.pv, c.av); setBars("ppr", c.planPpr, c.actualPpr); setBars("drv", c.pd, c.ad);
   $("summaryLine").textContent = summaryText(c);
