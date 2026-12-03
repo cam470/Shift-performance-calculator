@@ -1927,21 +1927,34 @@ const MAP = (() => {
 
     let done = 0;
     const total = exact.length + outs.length;
-    for (let i = 0; i < exact.length; i += BULK){
-      const batch = exact.slice(i, i + BULK);
-      note(`Looking up postcodes… ${done} of ${total}`);
-      const res = await fetch(API + "/postcodes", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ postcodes: batch })
-      });
-      if (!res.ok) throw new Error("lookup failed");
-      const body = await res.json();
-      (body.result || []).forEach(x => {
-        // null is remembered too, so a postcode that doesn't exist isn't asked for again
-        geo[norm(x.query)] = x.result ? [r5(x.result.latitude), r5(x.result.longitude)] : null;
-      });
-      done += batch.length;
+    const batches = [];
+    for (let i = 0; i < exact.length; i += BULK) batches.push(exact.slice(i, i + BULK));
+
+    // A busy night is 1,500-odd postcodes, which is 16 batches. Waiting for
+    // each one in turn is slow on a phone with half a bar, so a few run at
+    // once - enough to cut the wait, few enough to stay polite to a free
+    // service we don't pay for.
+    const LANES = 3;
+    let next = 0;
+    note(`Looking up postcodes… 0 of ${total}`);
+    async function lane(){
+      while (next < batches.length){
+        const batch = batches[next++];
+        const res = await fetch(API + "/postcodes", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ postcodes: batch })
+        });
+        if (!res.ok) throw new Error("lookup failed");
+        const body = await res.json();
+        (body.result || []).forEach(x => {
+          // null is remembered too, so a postcode that doesn't exist isn't asked for again
+          geo[norm(x.query)] = x.result ? [r5(x.result.latitude), r5(x.result.longitude)] : null;
+        });
+        done += batch.length;
+        note(`Looking up postcodes… ${done} of ${total}`);
+      }
     }
+    await Promise.all(Array.from({ length: Math.min(LANES, batches.length) }, lane));
     for (const o of outs){
       note(`Looking up postcodes… ${done} of ${total}`);
       try {
