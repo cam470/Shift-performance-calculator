@@ -1694,7 +1694,7 @@ function rpStats(parsed, cfg){
     s.postcodes.set(p.key, (s.postcodes.get(p.key) || 0) + p.qty);
     s.districts.set(p.district, (s.districts.get(p.district) || 0) + p.qty);
   });
-  const routes = cfg.routes.map(r => { const s = per.get(r.num); return { num: r.num, r, parcels: s.parcels, drops: s.postcodes.size, postcodes: s.postcodes }; });
+  const routes = cfg.routes.map(r => { const s = per.get(r.num); return { num: r.num, r, parcels: s.parcels, drops: s.postcodes.size, postcodes: s.postcodes, districts: s.districts }; });
   return {
     routes,
     unassigned: { parcels: un.parcels, drops: un.postcodes.size, districts: un.districts },
@@ -1759,7 +1759,8 @@ function rpRenderList(){
     const pcs = [...x.postcodes].sort((a, b) => a[0].localeCompare(b[0], "en", { numeric: true }));
     return `<article class="rp-route ${rpS && x.parcels ? "has" : ""} ${rpS && !x.parcels ? "zero" : ""}">
       <div class="rp-r-name"><i class="rp-badge">${r.num}</i><div><b>${esc(r.name)}</b>
-        ${pcs.length ? `<button class="rp-pcbtn" type="button" data-pc="${r.num}" aria-expanded="${open}">Postcodes<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>` : `<small>${rpS ? "No parcels" : "Waiting for forecast"}</small>`}</div></div>
+        ${pcs.length ? `<button class="rp-pcbtn" type="button" data-pc="${r.num}" aria-expanded="${open}">Postcodes<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>` : `<small>${rpS ? "No parcels" : "Waiting for forecast"}</small>`}</div>
+        ${x.parcels ? `<button class="icon-btn rp-copy1" type="button" data-rcopy="${r.num}" aria-label="Copy route ${r.num} to send to a driver" title="Copy for WhatsApp"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>` : ""}</div>
       <div class="rp-r-num"><b class="num">${rpS ? x.parcels : "–"}</b><span>parcels</span></div>
       <div class="rp-r-num"><b class="num">${rpS ? x.drops : "–"}</b><span>drops</span></div>
       ${open ? `<div class="rp-pcs">${pcs.map(([pc, n]) => `<span>${esc(pc)}${n > 1 ? `<i>×${n}</i>` : ""}</span>`).join("")}</div>` : ""}
@@ -1779,7 +1780,14 @@ $("rpProcess").addEventListener("click", () => {
 });
 $("rpReplace").addEventListener("click", () => { rpEditing = true; $("rpParcels").value = ""; renderRoutes(); $("rpParcels").focus(); });
 $("rpCancel").addEventListener("click", () => { rpEditing = false; $("rpParcels").value = day.parcelText; renderRoutes(); });
-$("routesView").addEventListener("click", e => {
+$("routesView").addEventListener("click", async e => {
+  const c = e.target.closest("button[data-rcopy]");
+  if (c){
+    const txt = MAP.routeText(Number(c.dataset.rcopy));
+    if (txt && await copyText(txt)) toast(`Route ${c.dataset.rcopy} copied. Paste it to the driver on WhatsApp`);
+    else toast("Couldn't copy. Your browser blocked it", "bad");
+    return;
+  }
   const b = e.target.closest("button[data-pc]"); if (!b) return;
   const n = b.dataset.pc;
   if (day.open[n]) delete day.open[n]; else day.open[n] = true;
@@ -1877,9 +1885,9 @@ const MAP = (() => {
      actually identifies a part, the colour just makes it quick to see. */
   const INK = {
     light: { on: "#257de0", off: "#E5484D", ring: "#FFFFFF", faint: "#9AA0AC",
-             part: ["#257de0", "#f47230", "#00b894"] },
+             part: ["#257de0", "#f47230", "#00b894", "#f2a600", "#e24d8b", "#008a17", "#6a4ce2", "#0e9fc4"] },
     dark:  { on: "#338ced", off: "#F05252", ring: "#1B1920", faint: "#6E7380",
-             part: ["#338ced", "#e76624", "#00a888"] }
+             part: ["#338ced", "#e76624", "#00a888", "#d28e05", "#ef6fa5", "#0aac23", "#9887ef", "#22b0d4"] }
   };
   const ink = () => INK[document.documentElement.dataset.theme === "light" ? "light" : "dark"];
 
@@ -2092,7 +2100,7 @@ const MAP = (() => {
       const cy = items.reduce((a, d) => a + d.at[0], 0) / items.length;
       return { items, districts, parcels: w, dropCount: items.length, cx, cy };
     }).sort((a, b) => a.cx - b.cx);                     // west to east, so neighbours differ in colour
-    out.forEach((pt, i) => { pt.letter = LETTER(i); pt.tone = i % 3; });
+    out.forEach((pt, i) => { pt.letter = LETTER(i); pt.tone = i % INK.light.part.length; });
     // a district appearing in more than one part is shared, worth saying out loud
     const seen = new Map();
     out.forEach(pt => pt.districts.forEach(d => seen.set(d, (seen.get(d) || 0) + 1)));
@@ -2194,9 +2202,28 @@ const MAP = (() => {
           <span class="part-tag" style="--tone:${ink().part[pt.tone]}">${pt.letter}</span>
           <div class="part-t"><b>${plural(pt.parcels, "parcel", "parcels")} · ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"}</b>
           <span>${parts.whole ? esc(pt.districts.join(", ")) : "Part of " + esc(pt.districts.join(", "))}</span></div>
+          <button class="btn secondary sm part-copy" type="button" data-partcopy="${pt.letter}">Copy</button>
         </div>`).join("") + `</div>` +
       (parts.whole ? `<p class="part-note">Each driver gets whole postcode districts.</p>`
                    : `<p class="part-note">This route hasn't enough districts to go round, so the area itself is divided. Use the map to show who takes what.</p>`);
+  }
+
+  // What gets sent to one driver. Districts with their parcel counts, so
+  // they know what they're carrying before they look at the map.
+  function partText(num, pt){
+    const r = RPC && RPC.routes.find(x => x.num === num);
+    const counts = new Map();
+    pt.items.forEach(d => counts.set(d.district, (counts.get(d.district) || 0) + d.parcels));
+    const lines = [
+      `Route ${num}${r ? " " + r.name : ""} — driver ${pt.letter}`,
+      prettyDate(today(), { weekday: "long", day: "numeric", month: "long" }),
+      `${plural(pt.parcels, "parcel", "parcels")} · ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"}`,
+      ""
+    ];
+    [...counts].sort((a, b) => a[0].localeCompare(b[0], "en", { numeric: true }))
+      .forEach(([d, n]) => lines.push(`${d}: ${plural(n, "parcel", "parcels")}`));
+    if (parts && !parts.whole) lines.push("", `${pt.districts.join(", ")} is shared with another driver — see the map for who takes what.`);
+    return lines.join("\n");
   }
 
   function showUnplaced(){
@@ -2321,6 +2348,12 @@ const MAP = (() => {
     writeSplits(); reflow();
   });
   $("mapNote").addEventListener("click", e => { if (e.target.id === "mapMissBtn") showUnplaced(); });
+  $("mapParts").addEventListener("click", async e => {
+    const b = e.target.closest("[data-partcopy]"); if (!b || !parts) return;
+    const pt = parts.find(x => x.letter === b.dataset.partcopy); if (!pt) return;
+    if (await copyText(partText(Number(pick), pt))) toast(`Driver ${pt.letter}'s round copied. Paste it to them on WhatsApp`);
+    else toast("Couldn't copy. Your browser blocked it", "bad");
+  });
   new MutationObserver(() => { if (marks.length){ paint(); chips(); splitTable(); } })
     .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   window.addEventListener("online", () => { if (!$("mapWrap").hidden) note("Back online. Press Refresh to fill in the rest."); });
@@ -2336,6 +2369,26 @@ const MAP = (() => {
       if (map) setTimeout(() => map.invalidateSize(), 60);
     },
     refresh(){ if (!$("mapWrap").hidden) build(); },
+    // one route's message, with the split spelled out if it has one
+    routeText(num){
+      const x = rpS && rpS.routes.find(y => y.num === num);
+      const r = RPC && RPC.routes.find(y => y.num === num);
+      if (!x) return "";
+      const lines = [
+        `Route ${num}${r ? " " + r.name : ""}`,
+        prettyDate(today(), { weekday: "long", day: "numeric", month: "long" }),
+        `${plural(x.parcels, "parcel", "parcels")} · ${x.drops} ${x.drops === 1 ? "drop" : "drops"}`,
+        ""
+      ];
+      [...(x.districts || new Map())].sort((a, b) => a[0].localeCompare(b[0], "en", { numeric: true }))
+        .forEach(([d, n]) => lines.push(`${d}: ${plural(n, "parcel", "parcels")}`));
+      const p = splits[num] > 1 ? buildParts(num, splits[num]) : null;
+      if (p){
+        lines.push("", `Between ${p.length} drivers:`);
+        p.forEach(pt => lines.push(`  ${pt.letter}: ${plural(pt.parcels, "parcel", "parcels")}, ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"} — ${p.whole ? pt.districts.join(", ") : "part of " + pt.districts.join(", ") + " (see the map)"}`));
+      }
+      return lines.join("\n");
+    },
     // used by Copy routes, so the group is told about any split
     splitLines(){
       const out = [];
