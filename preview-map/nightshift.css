@@ -1453,3 +1453,10 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 .miss-list b{font-size:var(--ns-fs-sm)}
 .miss-list span{color:var(--ns-muted);font-size:var(--ns-fs-xs)}
 @media (max-width:640px){ .map-split{justify-content:space-between} }
+
+/* copy a single route, or a single driver's share of one */
+.rp-route .rp-copy1{align-self:start;margin-left:auto;color:var(--ns-muted)}
+.rp-route .rp-copy1:hover{color:var(--ns-ink);background:var(--ns-surface-2)}
+.rp-r-name{display:flex;gap:10px;align-items:flex-start}
+.part{align-items:center}
+.part-copy{flex:0 0 auto;margin-left:auto}
