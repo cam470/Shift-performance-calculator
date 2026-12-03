@@ -1460,3 +1460,24 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 .rp-r-name{display:flex;gap:10px;align-items:flex-start}
 .part{align-items:center}
 .part-copy{flex:0 0 auto;margin-left:auto}
+
+/* ---- moving stops between drivers by hand ---- */
+.map-edit-btn{margin-left:auto}
+.moved-n{flex-basis:100%;color:var(--ns-muted);font-size:var(--ns-fs-xs)}
+.map-edit,.map-pick{margin-top:12px;padding:11px 12px;border-radius:var(--ns-r-md);background:var(--ns-wash-1);border:1px solid var(--ns-line)}
+.map-pick{margin-top:8px}
+.edit-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.edit-row + .edit-row{margin-top:10px}
+.edit-pick{display:grid;place-items:center;min-width:40px;height:40px;padding:0 6px;border-radius:var(--ns-r-sm);
+  border:2px solid var(--tone);background:transparent;color:var(--ns-ink);font:inherit;font-weight:700;cursor:pointer}
+.edit-pick:hover{background:color-mix(in srgb,var(--tone) 18%,transparent)}
+.edit-pick.on{background:var(--tone);color:#fff}
+.edit-pick.sm{min-width:34px;height:34px;font-size:var(--ns-fs-sm)}
+.map-edit .part-note{margin:9px 0}
+#mapBox.editing{cursor:crosshair}
+#mapBox.editing .leaflet-interactive{cursor:crosshair}
+.pick{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;padding:8px 0}
+.pick + .pick{border-top:1px solid var(--ns-line)}
+.pick-t b{display:block;font-size:var(--ns-fs-sm)}
+.pick-t span{display:block;color:var(--ns-muted);font-size:var(--ns-fs-xs)}
+.pick-btns{display:flex;flex-wrap:wrap;gap:6px}
