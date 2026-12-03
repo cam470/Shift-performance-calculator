@@ -362,6 +362,8 @@
             <div class="map-over" id="mapOver" hidden><div class="map-over-in" id="mapOverText"></div></div>
           </div>
           <p class="map-note" id="mapNote" role="status"></p>
+          <div id="mapEdit" class="map-edit" hidden></div>
+          <div id="mapPick" class="map-pick" hidden></div>
           <div id="mapMissing" hidden></div>
           <div id="mapParts" hidden></div>
         </div>
@@ -1869,6 +1871,7 @@ const MAP = (() => {
   const GEO_KEY = "pcGeo";                 // postcode -> [lat, lng], kept on this device
   const SHOW_KEY = "routeMapOn";           // whether the map opens by itself next time
   const SPLIT_KEY = "preview:routeSplits";         // route number -> how many drivers
+  const MOVE_KEY = "preview:routeMoves";           // route number -> { postcode: driver letter }
   const API = "https://api.postcodes.io";
   const BULK = 100;                        // postcodes.io takes 100 at a time
   const KEEP = 6000;                       // most postcodes to remember
@@ -1891,7 +1894,8 @@ const MAP = (() => {
   const ink = () => INK[document.documentElement.dataset.theme === "light" ? "light" : "dark"];
 
   let map = null, marks = [], tags = [], pick = "all", busy = false;
-  let drops = [], unplaced = [], splits = {}, parts = null;
+  let drops = [], unplaced = [], splits = {}, parts = null, moves = {};
+  let editing = false, giveTo = null, undoStack = [], picked = [];
 
   const norm = s => String(s || "").toUpperCase().replace(/\s+/g, "");
   const r5 = n => Math.round(n * 1e5) / 1e5;
@@ -1914,6 +1918,8 @@ const MAP = (() => {
   }
   function readSplits(){ try { return JSON.parse(localStorage.getItem(SPLIT_KEY) || "{}"); } catch (e) { return {}; } }
   function writeSplits(){ try { localStorage.setItem(SPLIT_KEY, JSON.stringify(splits)); } catch (e) {} }
+  function readMoves(){ try { return JSON.parse(localStorage.getItem(MOVE_KEY) || "{}"); } catch (e) { return {}; } }
+  function writeMoves(){ try { localStorage.setItem(MOVE_KEY, JSON.stringify(moves)); } catch (e) {} }
 
   /* ---------- Leaflet, loaded from this site the first time it's needed ---------- */
   function loadLeaflet(){
@@ -2099,13 +2105,48 @@ const MAP = (() => {
       const cy = items.reduce((a, d) => a + d.at[0], 0) / items.length;
       return { items, districts, parcels: w, dropCount: items.length, cx, cy };
     }).sort((a, b) => a.cx - b.cx);                     // west to east, so neighbours differ in colour
+    // letters are settled here, before any hand-made move, so that moving a
+    // stop to "B" always means the same driver
     out.forEach((pt, i) => { pt.letter = LETTER(i); pt.tone = i % INK.light.part.length; });
+
+    // stops moved by hand win over the automatic split
+    const mv = moves[num] || {};
+    if (Object.keys(mv).length){
+      const byLetter = new Map(out.map(pt => [pt.letter, pt]));
+      out.forEach(pt => { pt.items = pt.items.filter(d => !(mv[d.key] && byLetter.has(mv[d.key]) && mv[d.key] !== pt.letter)); });
+      Object.keys(mv).forEach(key => {
+        const target = byLetter.get(mv[key]); if (!target) return;
+        const d = mine.find(x => x.key === key);
+        if (d && !target.items.includes(d)) target.items.push(d);
+      });
+      out.forEach(recount);
+      out.moved = Object.keys(mv).filter(k => byLetter.has(mv[k])).length;
+    }
+
     // a district appearing in more than one part is shared, worth saying out loud
     const seen = new Map();
     out.forEach(pt => pt.districts.forEach(d => seen.set(d, (seen.get(d) || 0) + 1)));
     out.forEach(pt => pt.shared = pt.districts.filter(d => seen.get(d) > 1));
-    out.whole = whole;
+    out.whole = whole && !out.moved;
     return out;
+  }
+
+  function recount(pt){
+    pt.districts = [...new Set(pt.items.map(d => d.district))].sort();
+    pt.parcels = pt.items.reduce((a, d) => a + d.parcels, 0);
+    pt.dropCount = pt.items.length;
+    if (pt.items.length){
+      pt.cx = pt.items.reduce((a, d) => a + d.at[1], 0) / pt.items.length;
+      pt.cy = pt.items.reduce((a, d) => a + d.at[0], 0) / pt.items.length;
+    }
+  }
+
+  // How to describe a driver's patch: whole districts where they have them,
+  // and named as shared only where another driver really is in there too.
+  function describe(pt){
+    if (!pt.districts.length) return "nothing";
+    if (pt.shared.length === pt.districts.length) return "part of " + pt.districts.join(", ");
+    return pt.districts.join(", ") + (pt.shared.length ? ` · ${pt.shared.join(", ")} shared with another driver` : "");
   }
 
   function currentSplit(){
@@ -2119,6 +2160,85 @@ const MAP = (() => {
   function routeName(num){
     const r = RPC && RPC.routes.find(x => x.num === num);
     return r ? `Route ${r.num} ${r.name}` : "Not on a route";
+  }
+
+  function bindPop(m, d){
+    m.bindPopup(() => {
+      const pt = parts && parts.find(x => x.items.includes(d));
+      return `<b>${esc(d.key)}</b><br>${esc(routeName(d.route))}${pt ? ` · driver ${pt.letter}` : ""}<br>${plural(d.parcels, "parcel", "parcels")}` +
+             (d.approx ? `<br><i>Not in the lookup, so this is the middle of ${esc(d.district)}</i>` : "");
+    });
+  }
+
+  /* ---------- moving stops between drivers by hand ----------
+     Dots sit on top of each other where drops are close, so a tap doesn't
+     try to guess: it gathers everything within a thumb's width and, when
+     that's more than one stop, asks which. With a driver already chosen
+     and only one stop under the tap it just moves, so handing over a row
+     of stops is one tap each. */
+  const letterOf = d => { const pt = parts && parts.find(x => x.items.includes(d)); return pt ? pt.letter : null; };
+
+  function editBar(){
+    const box = $("mapEdit");
+    if (!editing || !parts){ box.hidden = true; box.innerHTML = ""; return; }
+    box.hidden = false;
+    const mv = moves[Number(pick)] || {};
+    box.innerHTML =
+      `<div class="edit-row"><span class="map-split-l">Give stops to</span>` +
+      parts.map(pt => `<button type="button" class="edit-pick${giveTo === pt.letter ? " on" : ""}" data-give="${pt.letter}" style="--tone:${ink().part[pt.tone]}">${pt.letter}</button>`).join("") +
+      `</div>
+       <p class="part-note">${giveTo ? `Tap a stop on the map to give it to driver ${giveTo}.` : "Choose a driver, then tap stops on the map. Or tap a stop to see its options."}</p>
+       <div class="edit-row">
+         <button class="btn secondary sm" type="button" data-edit="undo"${undoStack.length ? "" : " disabled"}>Undo</button>
+         <button class="btn secondary sm" type="button" data-edit="reset"${Object.keys(mv).length ? "" : " disabled"}>Back to automatic</button>
+         <button class="btn primary sm" type="button" data-edit="done">Done</button>
+       </div>`;
+  }
+
+  function pickPanel(){
+    const box = $("mapPick");
+    if (!picked.length || !editing){ box.hidden = true; box.innerHTML = ""; return; }
+    box.hidden = false;
+    box.innerHTML = `<p class="op-label">${picked.length === 1 ? "This stop" : plural(picked.length, "stop here", "stops here")}</p>` +
+      picked.map(d => {
+        const now = letterOf(d);
+        return `<div class="pick"><div class="pick-t"><b>${esc(d.key)}</b><span>${plural(d.parcels, "parcel", "parcels")}${now ? ` · with driver ${now}` : ""}</span></div>
+          <div class="pick-btns">${parts.map(pt => `<button type="button" class="edit-pick sm${now === pt.letter ? " on" : ""}" data-move="${esc(d.key)}|${pt.letter}" style="--tone:${ink().part[pt.tone]}">${pt.letter}</button>`).join("")}</div></div>`;
+      }).join("");
+  }
+
+  function moveDrop(key, letter){
+    const n = Number(pick); if (!n || !parts) return;
+    if (letterOf(drops.find(d => d.key === key)) === letter) return;   // already theirs
+    if (!moves[n]) moves[n] = {};
+    undoStack.push({ n, key, before: moves[n][key] });
+    moves[n][key] = letter;
+    writeMoves();
+    reflow();
+  }
+
+  function onMapTap(e){
+    if (!editing || !parts || !map) return;
+    const at = map.latLngToContainerPoint(e.latlng);
+    const inSplit = new Set(parts.flatMap(pt => pt.items));
+    const near = marks
+      .filter(m => inSplit.has(m.__drop))
+      .map(m => ({ d: m.__drop, px: map.latLngToContainerPoint(m.getLatLng()).distanceTo(at) }))
+      .filter(x => x.px <= 18)
+      .sort((a, b) => a.px - b.px);
+    if (!near.length){ picked = []; pickPanel(); return; }
+    if (giveTo && near.length === 1){ picked = []; moveDrop(near[0].d.key, giveTo); return; }
+    picked = near.slice(0, 8).map(x => x.d);
+    pickPanel();
+  }
+
+  function setEditing(on){
+    editing = on;
+    if (!on){ giveTo = null; picked = []; }
+    marks.forEach(m => { if (on) m.unbindPopup(); else bindPop(m, m.__drop); });
+    if (map){ map.off("click", onMapTap); if (on) map.on("click", onMapTap); }
+    $("mapBox").classList.toggle("editing", on);
+    editBar(); pickPanel();
   }
 
   function paint(){
@@ -2172,8 +2292,11 @@ const MAP = (() => {
     else {
       const want = splits[n] || 1;
       box.hidden = false;
+      const moved = Object.keys(moves[n] || {}).length;
       box.innerHTML = `<span class="map-split-l">Drivers on route ${n}</span>
-        <span class="stepper sm"><button type="button" data-drivers="-1" aria-label="One less driver"${want <= 1 ? " disabled" : ""}>−</button><b>${want}</b><button type="button" data-drivers="1" aria-label="One more driver"${want >= MAX_PARTS ? " disabled" : ""}>+</button></span>`;
+        <span class="stepper sm"><button type="button" data-drivers="-1" aria-label="One less driver"${want <= 1 ? " disabled" : ""}>−</button><b>${want}</b><button type="button" data-drivers="1" aria-label="One more driver"${want >= MAX_PARTS ? " disabled" : ""}>+</button></span>` +
+        (want > 1 ? `<button class="btn ${editing ? "primary" : "secondary"} sm map-edit-btn" type="button" data-edit="toggle">${editing ? "Stop moving stops" : "Move stops"}</button>` : "") +
+        (moved ? `<span class="moved-n">${plural(moved, "stop moved by hand", "stops moved by hand")}</span>` : "");
     }
 
     const anyOff = counts.has(0);
@@ -2200,10 +2323,11 @@ const MAP = (() => {
         <div class="part">
           <span class="part-tag" style="--tone:${ink().part[pt.tone]}">${pt.letter}</span>
           <div class="part-t"><b>${plural(pt.parcels, "parcel", "parcels")} · ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"}</b>
-          <span>${parts.whole ? esc(pt.districts.join(", ")) : "Part of " + esc(pt.districts.join(", "))}</span></div>
+          <span>${esc(describe(pt))}</span></div>
           <button class="btn secondary sm part-copy" type="button" data-partcopy="${pt.letter}">Copy</button>
         </div>`).join("") + `</div>` +
-      (parts.whole ? `<p class="part-note">Each driver gets whole postcode districts.</p>`
+      (parts.moved ? `<p class="part-note">${plural(parts.moved, "stop has", "stops have")} been moved by hand.</p>`
+       : parts.whole ? `<p class="part-note">Each driver gets whole postcode districts.</p>`
                    : `<p class="part-note">This route hasn't enough districts to go round, so the area itself is divided. Use the map to show who takes what.</p>`);
   }
 
@@ -2221,7 +2345,7 @@ const MAP = (() => {
     ];
     [...counts].sort((a, b) => a[0].localeCompare(b[0], "en", { numeric: true }))
       .forEach(([d, n]) => lines.push(`${d}: ${plural(n, "parcel", "parcels")}`));
-    if (parts && !parts.whole) lines.push("", `${pt.districts.join(", ")} is shared with another driver — see the map for who takes what.`);
+    if (pt.shared.length) lines.push("", `${pt.shared.join(", ")} is shared with another driver — see the map for who takes what.`);
     return lines.join("\n");
   }
 
@@ -2295,16 +2419,13 @@ const MAP = (() => {
       if (!d.at){ unplaced.push(d); return; }
       const m = L.circleMarker(d.at, { radius: 6 }).addTo(map);
       m.__drop = d;
-      m.bindPopup(() => {
-        const pt = parts && parts.find(x => x.items.includes(d));
-        return `<b>${esc(d.key)}</b><br>${esc(routeName(d.route))}${pt ? ` · driver ${pt.letter}` : ""}<br>${plural(d.parcels, "parcel", "parcels")}` +
-               (d.approx ? `<br><i>Not in the lookup, so this is the middle of ${esc(d.district)}</i>` : "");
-      });
+      bindPop(m, d);
       marks.push(m);
     });
 
     parts = currentSplit();
-    paint(); chips(); splitTable();
+    paint(); chips(); splitTable(); editBar(); pickPanel();
+    if (editing) setEditing(true);
     if (marks.length){
       if (marks.length === 1) map.setView(marks[0].getLatLng(), 14);
       else map.fitBounds(L.latLngBounds(marks.map(m => m.getLatLng())).pad(0.12));
@@ -2319,7 +2440,8 @@ const MAP = (() => {
 
   function reflow(){
     parts = currentSplit();
-    paint(); chips(); splitTable();
+    if (!parts && editing) setEditing(false);
+    paint(); chips(); splitTable(); editBar(); pickPanel();
     if (parts && map){
       const pts = parts.flatMap(pt => pt.items).map(d => d.at);
       if (pts.length > 1) map.fitBounds(L.latLngBounds(pts).pad(0.15));
@@ -2327,7 +2449,7 @@ const MAP = (() => {
   }
 
   /* ---------- wiring ---------- */
-  splits = readSplits();
+  splits = readSplits(); moves = readMoves();
   $("mapShow").addEventListener("click", build);
   $("mapRefresh").addEventListener("click", () => {
     const g = readGeo();
@@ -2343,8 +2465,41 @@ const MAP = (() => {
     const b = e.target.closest("[data-drivers]"); if (!b) return;
     const n = Number(pick); if (!n) return;
     const want = Math.max(1, Math.min(MAX_PARTS, (splits[n] || 1) + Number(b.dataset.drivers)));
-    if (want > 1) splits[n] = want; else delete splits[n];
+    const had = Object.keys(moves[n] || {}).length;
+    if (had && !confirm(`Changing the number of drivers works the split out again and forgets the ${plural(had, "stop you moved", "stops you moved")} by hand. Carry on?`)) return;
+    if (had){ delete moves[n]; writeMoves(); undoStack = []; }
+    if (want > 1) splits[n] = want; else { delete splits[n]; if (editing) setEditing(false); }
     writeSplits(); reflow();
+  });
+
+  $("mapSplit").addEventListener("click", e => {
+    if (!e.target.closest('[data-edit="toggle"]')) return;
+    setEditing(!editing);
+    if (editing) $("mapEdit").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
+
+  $("mapEdit").addEventListener("click", e => {
+    const g = e.target.closest("[data-give]");
+    if (g){ giveTo = giveTo === g.dataset.give ? null : g.dataset.give; editBar(); return; }
+    const a = e.target.closest("[data-edit]"); if (!a) return;
+    const n = Number(pick);
+    if (a.dataset.edit === "undo"){
+      const last = undoStack.pop(); if (!last) return;
+      if (last.before === undefined) delete moves[last.n][last.key]; else moves[last.n][last.key] = last.before;
+      if (moves[last.n] && !Object.keys(moves[last.n]).length) delete moves[last.n];
+      writeMoves(); reflow();
+    } else if (a.dataset.edit === "reset"){
+      if (!confirm("Put every stop back where the automatic split put it?")) return;
+      delete moves[n]; undoStack = []; writeMoves(); reflow();
+    } else if (a.dataset.edit === "done"){
+      setEditing(false);
+    }
+  });
+
+  $("mapPick").addEventListener("click", e => {
+    const b = e.target.closest("[data-move]"); if (!b) return;
+    const i = b.dataset.move.lastIndexOf("|");
+    moveDrop(b.dataset.move.slice(0, i), b.dataset.move.slice(i + 1));
   });
   $("mapNote").addEventListener("click", e => { if (e.target.id === "mapMissBtn") showUnplaced(); });
   $("mapParts").addEventListener("click", async e => {
@@ -2384,7 +2539,7 @@ const MAP = (() => {
       const p = splits[num] > 1 ? buildParts(num, splits[num]) : null;
       if (p){
         lines.push("", `Between ${p.length} drivers:`);
-        p.forEach(pt => lines.push(`  ${pt.letter}: ${plural(pt.parcels, "parcel", "parcels")}, ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"} — ${p.whole ? pt.districts.join(", ") : "part of " + pt.districts.join(", ") + " (see the map)"}`));
+        p.forEach(pt => lines.push(`  ${pt.letter}: ${plural(pt.parcels, "parcel", "parcels")}, ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"} — ${describe(pt)}`));
       }
       return lines.join("\n");
     },
@@ -2395,7 +2550,7 @@ const MAP = (() => {
         const p = buildParts(n, splits[n]);
         if (!p) return;
         out.push(`Route ${n} split between ${p.length} drivers:`);
-        p.forEach(pt => out.push(`  ${pt.letter}: ${plural(pt.parcels, "parcel", "parcels")}, ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"} — ${p.whole ? pt.districts.join(", ") : "part of " + pt.districts.join(", ") + " (see the map)"}`));
+        p.forEach(pt => out.push(`  ${pt.letter}: ${plural(pt.parcels, "parcel", "parcels")}, ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"} — ${describe(pt)}`));
       });
       return out;
     }
