@@ -1420,3 +1420,36 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
   #mapBox{height:clamp(280px,46vh,420px)}
   .map-bar{gap:8px}
 }
+
+/* ---- map: splitting a route between drivers, and what couldn't be placed ---- */
+.map-dot.approx{background:transparent;box-shadow:inset 0 0 0 2px var(--ns-muted)}
+.map-chip .map-split-n{display:inline-grid;place-items:center;min-width:16px;height:16px;margin-left:5px;padding:0 3px;border-radius:var(--ns-pill);background:var(--ns-ink);color:var(--ns-surface);font-size:10px;font-style:normal;font-weight:700;vertical-align:1px}
+
+.map-split{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 10px;padding:9px 12px;border-radius:var(--ns-r-md);background:var(--ns-wash-1)}
+.map-split-l{color:var(--ns-ink-2);font-size:var(--ns-fs-sm);font-weight:600}
+.stepper.sm{display:inline-flex;align-items:center;gap:2px}
+.stepper.sm button{min-width:34px;min-height:34px;border-radius:var(--ns-r-sm);border:1px solid var(--ns-line);background:var(--ns-surface);color:var(--ns-ink);font:inherit;font-size:16px;line-height:1;cursor:pointer}
+.stepper.sm button:hover:not(:disabled){background:var(--ns-surface-2)}
+.stepper.sm button:disabled{opacity:.4;cursor:default}
+.stepper.sm b{min-width:28px;text-align:center;font-variant-numeric:tabular-nums}
+
+/* the letter sitting on each part of a split route: the letter is what
+   identifies a part, the colour only makes it quick to find */
+.map-tag span{display:grid;place-items:center;width:26px;height:26px;border-radius:50%;
+  background:var(--tone);color:#fff;font:700 14px/1 Archivo,system-ui,sans-serif;
+  box-shadow:0 0 0 2px rgba(255,255,255,.9),0 1px 4px rgba(0,0,0,.4)}
+:root:not([data-theme=light]) .map-tag span{box-shadow:0 0 0 2px rgba(20,18,24,.9),0 1px 4px rgba(0,0,0,.6)}
+
+#mapParts,#mapMissing{margin-top:12px;padding-top:12px;border-top:1px solid var(--ns-line)}
+.part-list{display:grid;gap:8px}
+.part{display:flex;gap:10px;align-items:flex-start;padding:9px 11px;border-radius:var(--ns-r-md);background:var(--ns-wash-1)}
+.part-tag{flex:0 0 auto;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--tone);color:#fff;font-weight:700;font-size:13px}
+.part-t{min-width:0}
+.part-t b{display:block;font-size:var(--ns-fs-sm)}
+.part-t span{display:block;color:var(--ns-muted);font-size:var(--ns-fs-xs);line-height:1.5}
+.part-note{margin:10px 0 0;color:var(--ns-muted);font-size:var(--ns-fs-xs);line-height:1.5}
+.miss-list{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.miss-list li{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;padding:7px 11px;border-radius:var(--ns-r-sm);background:var(--ns-wash-1)}
+.miss-list b{font-size:var(--ns-fs-sm)}
+.miss-list span{color:var(--ns-muted);font-size:var(--ns-fs-xs)}
+@media (max-width:640px){ .map-split{justify-content:space-between} }
