@@ -1516,3 +1516,33 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 .pick-t b{display:block;font-size:var(--ns-fs-sm);font-variant-numeric:tabular-nums}
 .pick-t span{display:block;color:var(--ns-muted);font-size:var(--ns-fs-xs)}
 .pick-btns{display:flex;flex-wrap:wrap;gap:6px}
+
+/* ---- choosing several stops at once ---- */
+.map-band{position:absolute;z-index:600;pointer-events:none;border:1.5px dashed var(--ns-accent);border-radius:4px;
+  background:color-mix(in srgb,var(--ns-accent) 14%,transparent)}
+#mapBox.boxing{cursor:crosshair}
+#mapBox.boxing .leaflet-container{cursor:crosshair}
+.edit-row.give{padding-top:2px}
+.pick{cursor:pointer;border-radius:var(--ns-r-sm);padding:9px 10px;margin:0 -10px;transition:background var(--ns-dur-1) var(--ns-ease)}
+.pick:hover{background:var(--ns-surface-2)}
+.pick.on{background:color-mix(in srgb,var(--ns-accent) 12%,transparent)}
+.pick + .pick{border-top:1px solid var(--ns-line)}
+.pick-tick{flex:0 0 auto;display:grid;place-items:center;width:22px;height:22px;border-radius:6px;
+  border:1.5px solid var(--ns-line);background:var(--ns-surface);color:#fff;font-size:12px;font-weight:700}
+.pick.on .pick-tick{background:var(--ns-accent);border-color:var(--ns-accent)}
+.pick-all{margin-top:9px}
+.chosen-label{margin-top:14px}
+.chosen{display:flex;flex-wrap:wrap;gap:6px}
+.chip-x{display:inline-flex;gap:6px;align-items:center;min-height:32px;padding:0 8px 0 10px;border-radius:var(--ns-pill);
+  border:1px solid var(--ns-accent-line);background:var(--ns-accent-soft);color:var(--ns-ink);
+  font:inherit;font-size:var(--ns-fs-xs);font-weight:600;cursor:pointer}
+.chip-x i{font-style:normal;color:var(--ns-muted);font-size:14px;line-height:1}
+.chip-x:hover i{color:var(--ns-ink)}
+
+/* waybill numbers */
+.jdw{display:flex;flex-wrap:wrap;gap:3px 5px;margin-top:5px}
+.jdw i{font-style:normal;font-size:10px;line-height:1.5;padding:1px 5px;border-radius:4px;
+  background:var(--ns-wash-2);color:var(--ns-muted);font-variant-numeric:tabular-nums;letter-spacing:.01em}
+.jdw i.more{background:transparent;font-weight:600}
+#mapBox .pop-jdw{margin-top:6px;padding-top:6px;border-top:1px solid var(--ns-line);max-width:230px}
+#mapBox .pop-jdw .jdw i{background:var(--ns-wash-1)}
