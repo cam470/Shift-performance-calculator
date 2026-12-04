@@ -358,6 +358,7 @@
           <div class="map-split" id="mapSplit" hidden></div>
           <div class="map-holder">
             <div id="mapBox" role="application" aria-label="Map of tonight's drops"></div>
+            <div class="map-band" id="mapBand" hidden></div>
             <div class="map-over" id="mapOver" hidden><div class="map-over-in" id="mapOverText"></div></div>
           </div>
           <p class="map-note" id="mapNote" role="status"></p>
@@ -1896,7 +1897,7 @@ const MAP = (() => {
 
   let map = null, marks = [], tags = [], pick = "all", busy = false;
   let drops = [], unplaced = [], splits = {}, parts = null, moves = {};
-  let editing = false, giveTo = null, undoStack = [], picked = [];
+  let editing = false, undoStack = [], picked = [], nearby = [], boxing = false;
   let halos = [], hoverOn = null, tip = null;
   const fine = () => window.matchMedia("(hover: hover) and (pointer: fine)").matches;
 
@@ -1945,8 +1946,10 @@ const MAP = (() => {
     const by = new Map();
     rpParsed.rows.forEach(p => {
       const k = p.key;
-      if (!by.has(k)) by.set(k, { key: k, district: p.district, route: p.route, parcels: 0, exact: !!p.full });
-      by.get(k).parcels += p.qty;
+      if (!by.has(k)) by.set(k, { key: k, district: p.district, route: p.route, parcels: 0, exact: !!p.full, jdws: [] });
+      const g = by.get(k);
+      g.parcels += p.qty;
+      if (p.jdw && !g.jdws.includes(p.jdw)) g.jdws.push(p.jdw);
     });
     return [...by.values()];
   }
@@ -2190,11 +2193,16 @@ const MAP = (() => {
     });
   }
 
+  // The waybill numbers for a stop, so a parcel can be matched to the map
+  const jdwList = d => !d.jdws || !d.jdws.length ? "" :
+    `<span class="jdw">${d.jdws.slice(0, 24).map(j => `<i>${esc(j)}</i>`).join("")}${d.jdws.length > 24 ? `<i class="more">+${d.jdws.length - 24}</i>` : ""}</span>`;
+
   function bindPop(m, d){
     m.bindPopup(() => {
       const pt = parts && parts.find(x => x.items.includes(d));
       return `<b>${esc(d.key)}</b><br>${esc(routeName(d.route))}${pt ? ` · driver ${pt.letter}` : ""}<br>${plural(d.parcels, "parcel", "parcels")}` +
-             (d.approx ? `<br><i>Not in the lookup, so this is the middle of ${esc(d.district)}</i>` : "");
+             (d.approx ? `<br><i>Not in the lookup, so this is the middle of ${esc(d.district)}</i>` : "") +
+             (d.jdws && d.jdws.length ? `<div class="pop-jdw">${jdwList(d)}</div>` : "");
     });
   }
 
@@ -2211,12 +2219,20 @@ const MAP = (() => {
     if (!editing || !parts){ box.hidden = true; box.innerHTML = ""; return; }
     box.hidden = false;
     const mv = moves[Number(pick)] || {};
+    const n = picked.length;
+    const sum = picked.reduce((a, d) => a + d.parcels, 0);
     box.innerHTML =
-      `<div class="edit-row"><span class="map-split-l">Give stops to</span>` +
-      parts.map(pt => `<button type="button" class="edit-pick${giveTo === pt.letter ? " on" : ""}" data-give="${pt.letter}" style="--tone:${ink().part[pt.tone]}">${pt.letter}</button>`).join("") +
-      `</div>
-       <p class="part-note">${giveTo ? `Tap a stop on the map to give it to driver ${giveTo}.` : "Choose a driver, then tap stops on the map. Or tap a stop to see its options."}</p>
-       <div class="edit-row">
+      `<div class="edit-row">
+         <span class="map-split-l">${n ? `${plural(n, "stop", "stops")} chosen · ${plural(sum, "parcel", "parcels")}` : "Choose some stops"}</span>
+         <button class="btn ${boxing ? "primary" : "secondary"} sm" type="button" data-edit="box">${boxing ? "Drawing a box…" : "Draw a box"}</button>
+         ${n ? `<button class="link quiet" type="button" data-edit="clearpick">Clear</button>` : ""}
+       </div>` +
+      (n
+        ? `<div class="edit-row give"><span class="map-split-l">Give them to</span>` +
+          parts.map(pt => `<button type="button" class="edit-pick" data-give="${pt.letter}" style="--tone:${ink().part[pt.tone]}">${pt.letter}</button>`).join("") +
+          `</div>`
+        : `<p class="part-note">Tap stops on the map to choose them, or press Draw a box and drag round a group. Then pick who gets them.</p>`) +
+      `<div class="edit-row">
          <button class="btn secondary sm" type="button" data-edit="undo"${undoStack.length ? "" : " disabled"}>Undo</button>
          <button class="btn secondary sm" type="button" data-edit="reset"${Object.keys(mv).length ? "" : " disabled"}>Back to automatic</button>
          <button class="btn primary sm" type="button" data-edit="done">Done</button>
@@ -2228,20 +2244,24 @@ const MAP = (() => {
   // tap they are numbered to match the rows underneath.
   function drawHalos(){
     halos.forEach(h => h.remove()); halos = [];
-    if (!map || !picked.length) return;
-    const many = picked.length > 1;
+    if (!map || (!picked.length && nearby.length < 2)) return;
+    const many = nearby.length > 1;
     const cs = getComputedStyle(document.documentElement);
     const accent = cs.getPropertyValue("--ns-accent").trim() || "#B8406A";
     const ringCol = ink().ring;
     const spots = [];
-    picked.forEach((d, i) => {
+    const show = [...new Set([...picked, ...(many ? nearby : [])])];
+    show.forEach(d => {
       const m = marks.find(x => x.__drop === d); if (!m) return;
+      const chosen = picked.includes(d);
       const r = (m.__r || 6) + 7;
       // a pale ring under a claret one, so the selection reads on any part
       // of the map, dark roof or pale field
       halos.push(L.circleMarker(d.at, { radius: r, interactive: false, color: ringCol, weight: 6, opacity: .95, fill: false }).addTo(map));
-      halos.push(L.circleMarker(d.at, { radius: r, interactive: false, color: accent, weight: 2.5, opacity: 1, fill: false }).addTo(map));
+      halos.push(L.circleMarker(d.at, { radius: r, interactive: false, color: accent, weight: chosen ? 3 : 1.5,
+        opacity: chosen ? 1 : .55, dashArray: chosen ? null : "3 3", fill: false }).addTo(map));
       if (!many) return;
+      const i = nearby.indexOf(d); if (i < 0) return;
       // Stops caught under one tap are often right on top of each other, so
       // the numbers would stack too. Each one is nudged onto a free spot and
       // joined to its stop by a thin line, so you can still tell which is which.
@@ -2264,29 +2284,51 @@ const MAP = (() => {
     });
   }
 
+  const rowFor = (d, i, chosen) => {
+    const now = letterOf(d);
+    return `<div class="pick${chosen ? " on" : ""}" data-row="${i}" data-toggle="${esc(d.key)}">
+      <span class="pick-tick" aria-hidden="true">${chosen ? "✓" : ""}</span>
+      <div class="pick-t"><b>${esc(d.key)}</b><span>${plural(d.parcels, "parcel", "parcels")}${now ? ` · with driver ${now}` : ""}</span>${jdwList(d)}</div></div>`;
+  };
+
   function pickPanel(){
     const box = $("mapPick");
     drawHalos();
-    if (!picked.length || !editing){ box.hidden = true; box.innerHTML = ""; return; }
+    if (!editing || (!picked.length && nearby.length < 2)){ box.hidden = true; box.innerHTML = ""; return; }
     box.hidden = false;
-    const many = picked.length > 1;
-    box.innerHTML = `<p class="op-label">${many ? plural(picked.length, "stop under your finger", "stops under your finger") : "This stop"}</p>` +
-      picked.map((d, i) => {
-        const now = letterOf(d);
-        return `<div class="pick" data-row="${i}">${many ? `<span class="pick-n">${i + 1}</span>` : ""}<div class="pick-t"><b>${esc(d.key)}</b><span>${plural(d.parcels, "parcel", "parcels")}${now ? ` · with driver ${now}` : ""}</span></div>
-          <div class="pick-btns">${parts.map(pt => `<button type="button" class="edit-pick sm${now === pt.letter ? " on" : ""}" data-move="${esc(d.key)}|${pt.letter}" style="--tone:${ink().part[pt.tone]}">${pt.letter}</button>`).join("")}</div></div>`;
-      }).join("") +
-      `<button class="link quiet pick-clear" type="button" data-edit="clearpick">Clear selection</button>`;
+    let html = "";
+    if (nearby.length > 1){
+      const allIn = nearby.every(d => picked.includes(d));
+      html += `<p class="op-label">${plural(nearby.length, "stop under your finger", "stops under your finger")}</p>` +
+        nearby.map((d, i) => rowFor(d, i, picked.includes(d))).join("") +
+        `<button class="link pick-all" type="button" data-edit="${allIn ? "noneof" : "allof"}">${allIn ? "Take all of these out" : `Choose all ${nearby.length}`}</button>`;
+    }
+    if (picked.length){
+      html += `<p class="op-label chosen-label">${plural(picked.length, "stop chosen", "stops chosen")}</p>` +
+        `<div class="chosen">${picked.map(d => `<button type="button" class="chip-x" data-toggle="${esc(d.key)}">${esc(d.key)}<i aria-hidden="true">×</i></button>`).join("")}</div>`;
+    }
+    box.innerHTML = html;
   }
 
-  function moveDrop(key, letter){
-    const n = Number(pick); if (!n || !parts) return;
-    if (letterOf(drops.find(d => d.key === key)) === letter) return;   // already theirs
+  function toggleDrop(d){
+    const i = picked.indexOf(d);
+    if (i > -1) picked.splice(i, 1); else picked.push(d);
+    editBar(); pickPanel();
+  }
+
+  // Everything chosen goes over in one go, and one Undo brings it all back.
+  function moveChosen(letter){
+    const n = Number(pick); if (!n || !parts || !picked.length) return;
+    const batch = picked.filter(d => letterOf(d) !== letter);
+    if (!batch.length){ toast(`Already with driver ${letter}`); return; }
     if (!moves[n]) moves[n] = {};
-    undoStack.push({ n, key, before: moves[n][key] });
-    moves[n][key] = letter;
+    undoStack.push({ n, keys: batch.map(d => ({ key: d.key, before: moves[n][d.key] })) });
+    batch.forEach(d => moves[n][d.key] = letter);
     writeMoves();
+    const sum = batch.reduce((a, d) => a + d.parcels, 0);
+    picked = []; nearby = [];
     reflow();
+    toast(`${plural(batch.length, "stop", "stops")} · ${plural(sum, "parcel", "parcels")} moved to driver ${letter}`);
   }
 
   function onMapTap(e){
@@ -2298,15 +2340,66 @@ const MAP = (() => {
       .map(m => ({ d: m.__drop, px: map.latLngToContainerPoint(m.getLatLng()).distanceTo(at) }))
       .filter(x => x.px <= 18)
       .sort((a, b) => a.px - b.px);
-    if (!near.length){ picked = []; pickPanel(); return; }
-    if (giveTo && near.length === 1){ picked = []; moveDrop(near[0].d.key, giveTo); return; }
-    picked = near.slice(0, 8).map(x => x.d);
-    pickPanel();
+    if (!near.length){ nearby = []; editBar(); pickPanel(); return; }
+    nearby = near.length > 1 ? near.slice(0, 10).map(x => x.d) : [];
+    toggleDrop(near[0].d);
+  }
+
+  /* Dragging the map is how you move around it, so a box is only drawn
+     while Draw a box is on: dragging is suspended, the band is drawn in
+     screen pixels over the map, and everything inside it is added. */
+  let bandFrom = null;
+  function setBoxing(on){
+    boxing = on;
+    if (!map) return;
+    if (on){ map.dragging.disable(); } else { map.dragging.enable(); bandFrom = null; $("mapBand").hidden = true; }
+    $("mapBox").classList.toggle("boxing", on);
+    editBar();
+  }
+  function bandAt(e){
+    const r = $("mapBox").getBoundingClientRect();
+    return L.point(Math.min(Math.max(e.clientX - r.left, 0), r.width), Math.min(Math.max(e.clientY - r.top, 0), r.height));
+  }
+  function bandStart(e){
+    if (!boxing || !editing) return;
+    e.preventDefault(); e.stopPropagation();
+    bandFrom = bandAt(e);
+    const b = $("mapBand");
+    b.hidden = false; b.style.left = bandFrom.x + "px"; b.style.top = bandFrom.y + "px"; b.style.width = "0px"; b.style.height = "0px";
+    $("mapBox").setPointerCapture?.(e.pointerId);
+  }
+  function bandMove(e){
+    if (!bandFrom) return;
+    const to = bandAt(e), b = $("mapBand");
+    b.style.left = Math.min(bandFrom.x, to.x) + "px";
+    b.style.top = Math.min(bandFrom.y, to.y) + "px";
+    b.style.width = Math.abs(to.x - bandFrom.x) + "px";
+    b.style.height = Math.abs(to.y - bandFrom.y) + "px";
+  }
+  function bandEnd(e){
+    if (!bandFrom) return;
+    e.preventDefault(); e.stopPropagation();
+    const to = bandAt(e), from = bandFrom;
+    bandFrom = null; $("mapBand").hidden = true;
+    const x1 = Math.min(from.x, to.x), x2 = Math.max(from.x, to.x);
+    const y1 = Math.min(from.y, to.y), y2 = Math.max(from.y, to.y);
+    setBoxing(false);
+    if (x2 - x1 < 6 && y2 - y1 < 6) return;                 // a tap, not a box
+    const inSplit = new Set(parts ? parts.flatMap(pt => pt.items) : []);
+    let added = 0;
+    marks.forEach(m => {
+      const d = m.__drop; if (!inSplit.has(d) || picked.includes(d)) return;
+      const q = map.latLngToContainerPoint(m.getLatLng());
+      if (q.x >= x1 && q.x <= x2 && q.y >= y1 && q.y <= y2){ picked.push(d); added++; }
+    });
+    nearby = [];
+    editBar(); pickPanel();
+    toast(added ? `${plural(added, "stop", "stops")} added` : "No stops in that box");
   }
 
   function setEditing(on){
     editing = on;
-    if (!on){ giveTo = null; picked = []; }
+    if (!on){ picked = []; nearby = []; setBoxing(false); }
     if (tip && map) map.closeTooltip(tip);
     marks.forEach(m => { if (on) m.unbindPopup(); else bindPop(m, m.__drop); });
     if (map){ map.off("click", onMapTap); if (on) map.on("click", onMapTap); }
@@ -2470,7 +2563,12 @@ const MAP = (() => {
       }).addTo(map);
       map.on("focus", () => map.scrollWheelZoom.enable());
       map.on("blur", () => map.scrollWheelZoom.disable());
-      map.on("zoomend moveend", () => { if (picked.length) drawHalos(); });
+      map.on("zoomend moveend", () => { if (picked.length || nearby.length) drawHalos(); });
+      const el = $("mapBox");
+      el.addEventListener("pointerdown", bandStart, true);
+      el.addEventListener("pointermove", bandMove, true);
+      el.addEventListener("pointerup", bandEnd, true);
+      el.addEventListener("pointercancel", () => { bandFrom = null; $("mapBand").hidden = true; }, true);
     }
 
     let geo = readGeo();
@@ -2558,27 +2656,39 @@ const MAP = (() => {
     if (editing) $("mapEdit").scrollIntoView({ block: "nearest", behavior: "smooth" });
   });
 
-  $("mapEdit").addEventListener("click", e => {
-    const g = e.target.closest("[data-give]");
-    if (g){ giveTo = giveTo === g.dataset.give ? null : g.dataset.give; editBar(); return; }
-    const a = e.target.closest("[data-edit]"); if (!a) return;
+  function editAction(a){
     const n = Number(pick);
-    if (a.dataset.edit === "undo"){
+    const what = a.dataset.edit;
+    if (what === "undo"){
       const last = undoStack.pop(); if (!last) return;
-      if (last.before === undefined) delete moves[last.n][last.key]; else moves[last.n][last.key] = last.before;
+      last.keys.forEach(k => { if (k.before === undefined) delete moves[last.n][k.key]; else moves[last.n][k.key] = k.before; });
       if (moves[last.n] && !Object.keys(moves[last.n]).length) delete moves[last.n];
       writeMoves(); reflow();
-    } else if (a.dataset.edit === "reset"){
+    } else if (what === "reset"){
       if (!confirm("Put every stop back where the automatic split put it?")) return;
-      delete moves[n]; undoStack = []; writeMoves(); reflow();
-    } else if (a.dataset.edit === "done"){
+      delete moves[n]; undoStack = []; picked = []; nearby = []; writeMoves(); reflow();
+    } else if (what === "done"){
       setEditing(false);
+    } else if (what === "box"){
+      setBoxing(!boxing);
+    } else if (what === "clearpick"){
+      picked = []; nearby = []; editBar(); pickPanel();
+    } else if (what === "allof"){
+      nearby.forEach(d => { if (!picked.includes(d)) picked.push(d); }); editBar(); pickPanel();
+    } else if (what === "noneof"){
+      picked = picked.filter(d => !nearby.includes(d)); editBar(); pickPanel();
     }
+  }
+
+  $("mapEdit").addEventListener("click", e => {
+    const g = e.target.closest("[data-give]");
+    if (g){ moveChosen(g.dataset.give); return; }
+    const a = e.target.closest("[data-edit]"); if (a) editAction(a);
   });
 
   $("mapPick").addEventListener("pointerover", e => {
     const row = e.target.closest("[data-row]"); if (!row) return;
-    const d = picked[Number(row.dataset.row)]; if (!d) return;
+    const d = nearby[Number(row.dataset.row)]; if (!d) return;
     const m = marks.find(x => x.__drop === d); if (!m) return;
     if (hoverOn && hoverOn !== m) hoverStyle(hoverOn, false);
     hoverOn = m; hoverStyle(m, true);
@@ -2587,10 +2697,10 @@ const MAP = (() => {
     if (e.target.closest("[data-row]") && hoverOn){ hoverStyle(hoverOn, false); hoverOn = null; }
   });
   $("mapPick").addEventListener("click", e => {
-    if (e.target.closest('[data-edit="clearpick"]')){ picked = []; pickPanel(); return; }
-    const b = e.target.closest("[data-move]"); if (!b) return;
-    const i = b.dataset.move.lastIndexOf("|");
-    moveDrop(b.dataset.move.slice(0, i), b.dataset.move.slice(i + 1));
+    const a = e.target.closest("[data-edit]"); if (a){ editAction(a); return; }
+    const t = e.target.closest("[data-toggle]"); if (!t) return;
+    const d = drops.find(x => x.key === t.dataset.toggle);
+    if (d) toggleDrop(d);
   });
   $("mapNote").addEventListener("click", e => { if (e.target.id === "mapMissBtn") showUnplaced(); });
   $("mapParts").addEventListener("click", async e => {
