@@ -2221,6 +2221,8 @@ const MAP = (() => {
     const mv = moves[Number(pick)] || {};
     const n = picked.length;
     const sum = picked.reduce((a, d) => a + d.parcels, 0);
+    // only offer drivers who don't already hold every chosen stop
+    const targets = parts.filter(pt => picked.some(d => !pt.items.includes(d)));
     box.innerHTML =
       `<div class="edit-row">
          <span class="map-split-l">${n ? `${plural(n, "stop", "stops")} chosen · ${plural(sum, "parcel", "parcels")}` : "Choose some stops"}</span>
@@ -2229,7 +2231,7 @@ const MAP = (() => {
        </div>` +
       (n
         ? `<div class="edit-row give"><span class="map-split-l">Give them to</span>` +
-          parts.map(pt => `<button type="button" class="edit-pick" data-give="${pt.letter}" style="--tone:${ink().part[pt.tone]}">${pt.letter}</button>`).join("") +
+          targets.map(pt => `<button type="button" class="edit-pick" data-give="${pt.letter}" style="--tone:${ink().part[pt.tone]}">${pt.letter}</button>`).join("") +
           `</div>`
         : `<p class="part-note">Tap stops on the map to choose them, or press Draw a box and drag round a group. Then pick who gets them.</p>`) +
       `<div class="edit-row">
