@@ -1909,7 +1909,10 @@ const MAP = (() => {
   const TOMTOM = (() => {
     const ETA_KEY = "routeEtaCache";
     const TTL = 10 * 60 * 1000;          // traffic shifts, so an ETA is fresh for ten minutes
-    const SERVICE = 120;                 // seconds at each door, on average
+    // Four minutes a drop in the city centre (parking, lifts, buzzers, signatures)
+    // and two minutes a drop everywhere else. Birmingham's city centre is B1-B5.
+    const CITY_CENTRE = new Set(["B1", "B2", "B3", "B4", "B5"]);
+    const serviceSecFor = district => CITY_CENTRE.has(String(district || "").toUpperCase()) ? 240 : 120;
     let key = null, keyLoad = null;
 
     async function getKey(){
@@ -1922,16 +1925,16 @@ const MAP = (() => {
     const trafficTile = k => `https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${encodeURIComponent(k)}`;
 
     // zig-zagging stops give nonsense ETAs, so nearest-neighbour them first
-    function order(pts){
-      if (pts.length < 3) return pts.slice();
+    function order(stops){
+      if (stops.length < 3) return stops.slice();
       let s = 0;
-      for (let i = 1; i < pts.length; i++) if (pts[i][1] < pts[s][1]) s = i;
-      const rest = pts.slice(); const out = [rest.splice(s, 1)[0]];
+      for (let i = 1; i < stops.length; i++) if (stops[i].at[1] < stops[s].at[1]) s = i;
+      const rest = stops.slice(); const out = [rest.splice(s, 1)[0]];
       while (rest.length){
-        const last = out[out.length - 1];
+        const last = out[out.length - 1].at;
         let bi = 0, bd = Infinity;
         for (let i = 0; i < rest.length; i++){
-          const dx = rest[i][0] - last[0], dy = rest[i][1] - last[1];
+          const dx = rest[i].at[0] - last[0], dy = rest[i].at[1] - last[1];
           const d = dx * dx + dy * dy;
           if (d < bd){ bd = d; bi = i; }
         }
@@ -1958,26 +1961,26 @@ const MAP = (() => {
 
     const live = new Map();
 
-    async function eta(pts){
+    async function eta(stops){
       const k = await getKey();
-      if (!k || pts.length < 2) return null;
-      const seq = order(pts);
-      const stops = seq.length;
-      const sig = seq.map(p => r5(p[0]) + "," + r5(p[1])).join(";");
+      if (!k || stops.length < 2) return null;
+      const seq = order(stops);
+      const serviceSec = seq.reduce((a, s) => a + serviceSecFor(s.district), 0);
+      const sig = seq.map(s => r5(s.at[0]) + "," + r5(s.at[1])).join(";");
       const hit = cacheGet(sig);
-      if (hit) return { driveSec: hit.driveSec, serviceSec: stops * SERVICE, totalSec: hit.driveSec + stops * SERVICE };
+      if (hit) return { driveSec: hit.driveSec, serviceSec, totalSec: hit.driveSec + serviceSec };
       if (live.has(sig)) return live.get(sig);
       const url = `https://api.tomtom.com/routing/1/calculateRoute/` +
-        seq.map(p => p[0] + "," + p[1]).join(":") +
+        seq.map(s => s.at[0] + "," + s.at[1]).join(":") +
         `/json?key=${encodeURIComponent(k)}&traffic=true&travelMode=van&routeType=fastest`;
       const p = fetch(url).then(async r => {
         if (!r.ok) throw new Error("routing " + r.status);
         const j = await r.json();
-        const s = j.routes && j.routes[0] && j.routes[0].summary;
-        if (!s) throw new Error("no summary");
-        const driveSec = s.travelTimeInSeconds || 0;
+        const sum = j.routes && j.routes[0] && j.routes[0].summary;
+        if (!sum) throw new Error("no summary");
+        const driveSec = sum.travelTimeInSeconds || 0;
         cachePut(sig, { driveSec });
-        return { driveSec, serviceSec: stops * SERVICE, totalSec: driveSec + stops * SERVICE };
+        return { driveSec, serviceSec, totalSec: driveSec + serviceSec };
       }).catch(() => null).finally(() => live.delete(sig));
       live.set(sig, p); return p;
     }
@@ -2674,7 +2677,7 @@ const MAP = (() => {
       map = L.map("mapBox", { preferCanvas: true, scrollWheelZoom: false })
             .setView([52.4800, -1.9025], 10);
       L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 18, className: "map-base-tiles",
+        maxZoom: 18,
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
       }).addTo(map);
       map.on("focus", () => map.scrollWheelZoom.enable());
@@ -2753,22 +2756,22 @@ const MAP = (() => {
     const jobs = [];
     const n = Number(pick);
     if (n && pick !== "all"){
-      const pts = drops.filter(d => d.route === n && d.at).map(d => d.at);
-      if (pts.length >= 2) jobs.push({ id: `route-${n}`, pts });
+      const stops = drops.filter(d => d.route === n && d.at);
+      if (stops.length >= 2) jobs.push({ id: `route-${n}`, stops });
     }
     if (parts) parts.forEach(pt => {
-      const pts = pt.items.map(d => d.at).filter(Boolean);
-      if (pts.length >= 2) jobs.push({ id: `part-${pt.letter}`, pts });
+      const stops = pt.items.filter(d => d.at);
+      if (stops.length >= 2) jobs.push({ id: `part-${pt.letter}`, stops });
     });
     jobs.forEach(async j => {
       const start = document.querySelector(`[data-eta="${j.id}"]`);
       if (!start) return;
       if (!start.textContent) start.innerHTML = `<span class="eta-wait">estimating…</span>`;
-      const got = await TOMTOM.eta(j.pts);
+      const got = await TOMTOM.eta(j.stops);
       const cur = document.querySelector(`[data-eta="${j.id}"]`);
       if (!cur) return;
       if (!got){ cur.innerHTML = ""; return; }
-      cur.innerHTML = `~ <b>${TOMTOM.fmt(got.totalSec)}</b> <small>with traffic, 2 min a drop</small>`;
+      cur.innerHTML = `~ <b>${TOMTOM.fmt(got.totalSec)}</b> <small>with traffic</small>`;
     });
   }
 
