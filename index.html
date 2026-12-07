@@ -1911,18 +1911,40 @@ const MAP = (() => {
     const TTL = 10 * 60 * 1000;          // traffic shifts, so an ETA is fresh for ten minutes
     // Time at each stop, from pulling up to pulling away (parking, walking,
     // door, scan, back to the van). Six minutes in the city centre and three
-    // minutes everywhere else. The ETA does NOT include the drive to the first
-    // stop from the depot, or the drive back after the last one.
+    // minutes everywhere else, plus twenty seconds for each extra parcel
+    // beyond the first at that stop. Depot drive at both ends of the round
+    // is added separately when a depot postcode is configured.
     const CITY_CENTRE = new Set(["B1", "B2", "B3", "B4", "B5"]);
-    const serviceSecFor = district => CITY_CENTRE.has(String(district || "").toUpperCase()) ? 360 : 180;
-    let key = null, keyLoad = null;
+    const baseServiceSec = district => CITY_CENTRE.has(String(district || "").toUpperCase()) ? 360 : 180;
+    const serviceSecFor = s => baseServiceSec(s.district) + Math.max(0, (s.parcels || 1) - 1) * 20;
+    let key = null, keyLoad = null, depotPc = null, depotAt = null, depotLoad = null;
 
     async function getKey(){
       if (key !== null) return key;
       if (!keyLoad) keyLoad = import("./tomtom-config.js")
-        .then(m => key = (m.tomtomKey || "").trim() || false)
+        .then(m => {
+          key = (m.tomtomKey || "").trim() || false;
+          depotPc = (m.depotPostcode || "").trim() || null;
+          return key;
+        })
         .catch(() => key = false);
       return keyLoad;
+    }
+
+    // One lookup for the depot's lat/lon, kept for the life of the page.
+    // If we can't geocode it we just leave depot drive out of the ETA.
+    async function getDepot(){
+      if (depotAt !== null) return depotAt;
+      if (!depotPc){ depotAt = false; return false; }
+      if (!depotLoad) depotLoad = fetch(`https://api.postcodes.io/postcodes/${encodeURIComponent(depotPc)}`)
+        .then(r => r.ok ? r.json() : null)
+        .then(j => {
+          const rr = j && j.result;
+          depotAt = rr ? [rr.latitude, rr.longitude] : false;
+          return depotAt;
+        })
+        .catch(() => depotAt = false);
+      return depotLoad;
     }
     // relative-delay draws only roads that are slower than normal, so the
      // base map shows through everywhere traffic is fine and the trouble
@@ -1972,13 +1994,17 @@ const MAP = (() => {
       const k = await getKey();
       if (!k || stops.length < 2) return null;
       const seq = order(stops);
-      const serviceSec = seq.reduce((a, s) => a + serviceSecFor(s.district), 0);
-      const sig = seq.map(s => r5(s.at[0]) + "," + r5(s.at[1])).join(";");
+      const serviceSec = seq.reduce((a, s) => a + serviceSecFor(s), 0);
+      const depot = await getDepot();
+      // depot goes at both ends of the sequence TomTom routes through,
+      // but it does NOT contribute to service time
+      const path = depot ? [depot, ...seq.map(s => s.at), depot] : seq.map(s => s.at);
+      const sig = path.map(p => r5(p[0]) + "," + r5(p[1])).join(";");
       const hit = cacheGet(sig);
-      if (hit) return { driveSec: hit.driveSec, serviceSec, totalSec: hit.driveSec + serviceSec };
+      if (hit) return { driveSec: hit.driveSec, serviceSec, totalSec: hit.driveSec + serviceSec, depot: !!depot };
       if (live.has(sig)) return live.get(sig);
       const url = `https://api.tomtom.com/routing/1/calculateRoute/` +
-        seq.map(s => s.at[0] + "," + s.at[1]).join(":") +
+        path.map(p => p[0] + "," + p[1]).join(":") +
         `/json?key=${encodeURIComponent(k)}&traffic=true&travelMode=van&routeType=fastest`;
       const p = fetch(url).then(async r => {
         if (!r.ok) throw new Error("routing " + r.status);
@@ -1987,7 +2013,7 @@ const MAP = (() => {
         if (!sum) throw new Error("no summary");
         const driveSec = sum.travelTimeInSeconds || 0;
         cachePut(sig, { driveSec });
-        return { driveSec, serviceSec, totalSec: driveSec + serviceSec };
+        return { driveSec, serviceSec, totalSec: driveSec + serviceSec, depot: !!depot };
       }).catch(() => null).finally(() => live.delete(sig));
       live.set(sig, p); return p;
     }
@@ -2786,7 +2812,7 @@ const MAP = (() => {
       const cur = document.querySelector(`[data-eta="${j.id}"]`);
       if (!cur) return;
       if (!got){ cur.innerHTML = ""; return; }
-      cur.innerHTML = `~ <b>${TOMTOM.fmt(got.totalSec)}</b> <small>with traffic</small>`;
+      cur.innerHTML = `~ <b>${TOMTOM.fmt(got.totalSec)}</b> <small>${got.depot ? "depot to depot, with traffic" : "with traffic"}</small>`;
     });
   }
 
