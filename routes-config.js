@@ -12,7 +12,7 @@ window.ROUTE_PLANNING = {
     { num: 1, name: "North",
       districts: ["B19", "B20", "B21", "B23", "B24", "B35", "B42", "B43", "B44", "B46", "B66", "B71", "B72", "B73", "B74", "B75", "B76", "B77", "B78", "B79"] },
     { num: 2, name: "East & Solihull",
-      districts: ["B8", "B9", "B25", "B26", "B33", "B37", "B90", "B91", "B92", "B93"] },
+      districts: ["B8", "B9", "B25", "B26", "B33", "B34", "B36", "B37", "B90", "B91", "B92", "B93"] },
     { num: 3, name: "South",
       districts: ["B31", "B38", "B45", "B47", "B48", "B49", "B50", "B60", "B61", "B80", "B94", "B95", "B96", "B97", "B98"] },
     { num: 4, name: "West",
