@@ -1909,10 +1909,12 @@ const MAP = (() => {
   const TOMTOM = (() => {
     const ETA_KEY = "routeEtaCache";
     const TTL = 10 * 60 * 1000;          // traffic shifts, so an ETA is fresh for ten minutes
-    // Four minutes a drop in the city centre (parking, lifts, buzzers, signatures)
-    // and two minutes a drop everywhere else. Birmingham's city centre is B1-B5.
+    // Time at each stop, from pulling up to pulling away (parking, walking,
+    // door, scan, back to the van). Six minutes in the city centre and three
+    // minutes everywhere else. The ETA does NOT include the drive to the first
+    // stop from the depot, or the drive back after the last one.
     const CITY_CENTRE = new Set(["B1", "B2", "B3", "B4", "B5"]);
-    const serviceSecFor = district => CITY_CENTRE.has(String(district || "").toUpperCase()) ? 240 : 120;
+    const serviceSecFor = district => CITY_CENTRE.has(String(district || "").toUpperCase()) ? 360 : 180;
     let key = null, keyLoad = null;
 
     async function getKey(){
