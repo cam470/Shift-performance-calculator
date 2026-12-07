@@ -1390,11 +1390,8 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
    themes pull the colour out of the tiles so the dots are the only strong
    colour on screen, and the streets stay readable underneath. The dots are
    drawn in their own layer and are untouched by this. */
-/* Only the base street tiles are toned down. The traffic layer (TomTom
-   flow) sits in the same pane but keeps its full colour so the red and
-   yellow of congestion actually glow. */
-.map-holder .map-base-tiles{filter:saturate(.3) contrast(.94) brightness(1.05)}
-:root:not([data-theme=light]) .map-holder .map-base-tiles{filter:invert(1) hue-rotate(180deg) saturate(.25) brightness(.92) contrast(.72)}
+/* The map is shown in OpenStreetMap's own colours so the dots carry the
+   meaning and the TomTom traffic reds and yellows stand out when turned on. */
 /* a hairline inside the frame, so dots near the edge don't look chopped off */
 .map-holder::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;
   box-shadow:inset 0 0 0 1px var(--ns-line),inset 0 14px 22px -16px rgba(0,0,0,.28)}
