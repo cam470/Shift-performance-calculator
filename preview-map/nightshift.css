@@ -1496,6 +1496,25 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 .map-split-eta small{color:var(--ns-muted);font-size:var(--ns-fs-xs)}
 .eta-wait{color:var(--ns-muted);font-size:inherit;font-style:italic}
 @media (max-width:640px){ .map-split-eta{margin-left:0;flex-basis:100%} }
+
+/* ETA on each route card in step 2 - sits as a full-width strip across
+   the bottom of the card so it doesn't crowd the parcels/drops numbers */
+.rp-route .rp-r-eta{grid-column:1 / -1;margin:2px 0 -2px;padding-top:7px;border-top:1px dashed var(--ns-line);color:var(--ns-ink-2);font-size:var(--ns-fs-xs);line-height:1.45;min-height:1em}
+.rp-route .rp-r-eta b{color:var(--ns-ink);font-weight:600}
+.rp-route .rp-r-eta small{color:var(--ns-muted);font-size:inherit}
+
+/* Traffic colour key next to the Traffic button. Kept small so it reads
+   as a legend, not as its own loud piece of UI. */
+.map-tk{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin-left:8px}
+.map-tk .tk{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:var(--ns-pill);background:var(--ns-wash-1);color:var(--ns-ink-2);font-size:var(--ns-fs-xs)}
+.map-tk .tk::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%}
+.map-tk .sev::before{background:#D81C21}
+.map-tk .slow::before{background:#FF8C00}
+.map-tk .sli::before{background:#F2C20A}
+.map-tk .inc::before{background:#333;color:#fff;font-size:9px;font-weight:700;line-height:10px;text-align:center;content:"!";border-radius:2px;width:10px;height:10px}
+
+/* Depot pin: a small home inside a ring, same accent as the brand */
+.map-depot svg{width:30px;height:30px;padding:5px;fill:#fff;background:var(--ns-accent);border-radius:50%;box-shadow:0 0 0 2px #fff,0 2px 6px rgba(0,0,0,.35)}
 .miss-list{display:grid;gap:6px;margin:0;padding:0;list-style:none}
 .miss-list li{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;padding:7px 11px;border-radius:var(--ns-r-sm);background:var(--ns-wash-1)}
 .miss-list b{font-size:var(--ns-fs-sm)}
