@@ -10,18 +10,20 @@
 window.ROUTE_PLANNING = {
   routes: [
     { num: 1, name: "North",
-      districts: ["B66", "B21", "B20", "B42", "B24", "B43", "B23", "B44", "B73", "B35", "B72", "B74", "B75", "B79", "B46", "B76", "B77", "B78", "B71", "B19"] },
+      districts: ["B19", "B20", "B21", "B23", "B24", "B35", "B42", "B43", "B44", "B46", "B66", "B71", "B72", "B73", "B74", "B75", "B76", "B77", "B78", "B79"] },
     { num: 2, name: "East & Solihull",
-      districts: ["B93", "B90", "B91", "B92", "B26", "B37", "B25", "B33", "B27", "B34", "B36", "B10", "B8", "B9"] },
+      districts: ["B8", "B9", "B25", "B26", "B33", "B37", "B90", "B91", "B92", "B93"] },
     { num: 3, name: "South",
-      districts: ["B50", "B49", "B95", "B80", "B96", "B60", "B98", "B97", "B61", "B45", "B31", "B38", "B48", "B47", "B94", "B14", "B28", "B13", "B11", "B12"] },
+      districts: ["B31", "B38", "B45", "B47", "B48", "B49", "B50", "B60", "B61", "B80", "B94", "B95", "B96", "B97", "B98"] },
     { num: 4, name: "West",
-      districts: ["B62", "B32", "B63", "B64", "B65", "B68", "B30", "B70", "B69", "B67", "B17"] },
+      districts: ["B17", "B30", "B32", "B62", "B63", "B64", "B65", "B67", "B68", "B69", "B70"] },
     { num: 5, name: "Central",
-      districts: ["B6", "B3", "B2", "B16", "B18", "B4", "B7"] },
+      districts: ["B2", "B3", "B4", "B6", "B7", "B16", "B18"] },
     { num: 6, name: "B29", districts: ["B29"], standalone: true },
     { num: 7, name: "B15", districts: ["B15"], standalone: true },
     { num: 8, name: "B1",  districts: ["B1"],  standalone: true },
-    { num: 9, name: "B5",  districts: ["B5"],  standalone: true }
+    { num: 9, name: "B5",  districts: ["B5"],  standalone: true },
+    { num: 10, name: "South East",
+      districts: ["B10", "B11", "B12", "B13", "B14", "B27", "B28"] }
   ]
 };
