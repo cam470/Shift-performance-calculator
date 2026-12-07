@@ -340,6 +340,7 @@
         <div class="card-head">
           <h2><span class="rp-n">3</span>Map</h2>
           <div class="rp-head-btns">
+            <button class="btn secondary sm" id="mapTraffic" type="button" hidden aria-pressed="false">Traffic</button>
             <button class="btn secondary sm" id="mapRefresh" type="button" hidden>Refresh</button>
           </div>
         </div>
@@ -1901,6 +1902,115 @@ const MAP = (() => {
   let halos = [], hoverOn = null, tip = null;
   const fine = () => window.matchMedia("(hover: hover) and (pointer: fine)").matches;
 
+  /* ---------- TomTom: live traffic tiles and ETA with traffic ----------
+     The key is served from tomtom-config.js, locked to this site by a
+     referrer rule in the TomTom dashboard. If the file is missing or
+     anything fails the map still works, just without traffic or ETAs. */
+  const TOMTOM = (() => {
+    const ETA_KEY = "routeEtaCache";
+    const TTL = 10 * 60 * 1000;          // traffic shifts, so an ETA is fresh for ten minutes
+    const SERVICE = 120;                 // seconds at each door, on average
+    let key = null, keyLoad = null;
+
+    async function getKey(){
+      if (key !== null) return key;
+      if (!keyLoad) keyLoad = import("./tomtom-config.js")
+        .then(m => key = (m.tomtomKey || "").trim() || false)
+        .catch(() => key = false);
+      return keyLoad;
+    }
+    const trafficTile = k => `https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${encodeURIComponent(k)}`;
+
+    // zig-zagging stops give nonsense ETAs, so nearest-neighbour them first
+    function order(pts){
+      if (pts.length < 3) return pts.slice();
+      let s = 0;
+      for (let i = 1; i < pts.length; i++) if (pts[i][1] < pts[s][1]) s = i;
+      const rest = pts.slice(); const out = [rest.splice(s, 1)[0]];
+      while (rest.length){
+        const last = out[out.length - 1];
+        let bi = 0, bd = Infinity;
+        for (let i = 0; i < rest.length; i++){
+          const dx = rest[i][0] - last[0], dy = rest[i][1] - last[1];
+          const d = dx * dx + dy * dy;
+          if (d < bd){ bd = d; bi = i; }
+        }
+        out.push(rest.splice(bi, 1)[0]);
+      }
+      return out;
+    }
+
+    function cacheGet(sig){
+      try { const all = JSON.parse(localStorage.getItem(ETA_KEY) || "{}");
+        const e = all[sig]; if (e && Date.now() - e.t < TTL) return e.v; }
+      catch (e) {} return null;
+    }
+    function cachePut(sig, v){
+      try {
+        const all = JSON.parse(localStorage.getItem(ETA_KEY) || "{}");
+        all[sig] = { t: Date.now(), v };
+        const ks = Object.keys(all);
+        if (ks.length > 60) ks.sort((a, b) => all[a].t - all[b].t)
+          .slice(0, ks.length - 60).forEach(k => delete all[k]);
+        localStorage.setItem(ETA_KEY, JSON.stringify(all));
+      } catch (e) {}
+    }
+
+    const live = new Map();
+
+    async function eta(pts){
+      const k = await getKey();
+      if (!k || pts.length < 2) return null;
+      const seq = order(pts);
+      const stops = seq.length;
+      const sig = seq.map(p => r5(p[0]) + "," + r5(p[1])).join(";");
+      const hit = cacheGet(sig);
+      if (hit) return { driveSec: hit.driveSec, serviceSec: stops * SERVICE, totalSec: hit.driveSec + stops * SERVICE };
+      if (live.has(sig)) return live.get(sig);
+      const url = `https://api.tomtom.com/routing/1/calculateRoute/` +
+        seq.map(p => p[0] + "," + p[1]).join(":") +
+        `/json?key=${encodeURIComponent(k)}&traffic=true&travelMode=van&routeType=fastest`;
+      const p = fetch(url).then(async r => {
+        if (!r.ok) throw new Error("routing " + r.status);
+        const j = await r.json();
+        const s = j.routes && j.routes[0] && j.routes[0].summary;
+        if (!s) throw new Error("no summary");
+        const driveSec = s.travelTimeInSeconds || 0;
+        cachePut(sig, { driveSec });
+        return { driveSec, serviceSec: stops * SERVICE, totalSec: driveSec + stops * SERVICE };
+      }).catch(() => null).finally(() => live.delete(sig));
+      live.set(sig, p); return p;
+    }
+
+    function fmt(sec){
+      if (!sec || sec < 60) return sec ? "under a minute" : "";
+      const m = Math.round(sec / 60);
+      if (m < 60) return `${m} min`;
+      const h = Math.floor(m / 60), r = m % 60;
+      return r ? `${h}h ${r}m` : `${h}h`;
+    }
+    return { getKey, trafficTile, eta, fmt };
+  })();
+
+  const TRAFFIC_KEY = "routeTrafficOn";
+  let trafficLayer = null, trafficOn = false;
+  try { trafficOn = localStorage.getItem(TRAFFIC_KEY) === "1"; } catch (e) {}
+
+  async function setTraffic(on){
+    trafficOn = on;
+    try { localStorage.setItem(TRAFFIC_KEY, on ? "1" : "0"); } catch (e) {}
+    const btn = $("mapTraffic");
+    if (btn){ btn.classList.toggle("primary", on); btn.classList.toggle("secondary", !on); btn.setAttribute("aria-pressed", on ? "true" : "false"); }
+    if (!map) return;
+    if (!on){ if (trafficLayer){ trafficLayer.remove(); trafficLayer = null; } return; }
+    const k = await TOMTOM.getKey();
+    if (!k){ toast("Traffic needs a TomTom key in tomtom-config.js", "bad"); return setTraffic(false); }
+    if (!trafficLayer){
+      trafficLayer = L.tileLayer(TOMTOM.trafficTile(k), { maxZoom: 22, opacity: .85, zIndex: 400,
+        attribution: '&copy; <a href="https://www.tomtom.com">TomTom</a> traffic' }).addTo(map);
+    }
+  }
+
   const norm = s => String(s || "").toUpperCase().replace(/\s+/g, "");
   const r5 = n => Math.round(n * 1e5) / 1e5;
   const LETTER = i => String.fromCharCode(65 + i);
@@ -2468,7 +2578,8 @@ const MAP = (() => {
       box.innerHTML = `<span class="map-split-l">Drivers on route ${n}</span>
         <span class="stepper sm"><button type="button" data-drivers="-1" aria-label="One less driver"${want <= 1 ? " disabled" : ""}>−</button><b>${want}</b><button type="button" data-drivers="1" aria-label="One more driver"${want >= MAX_PARTS ? " disabled" : ""}>+</button></span>` +
         (want > 1 ? `<button class="btn ${editing ? "primary" : "secondary"} sm map-edit-btn" type="button" data-edit="toggle">${editing ? "Stop moving stops" : "Move stops"}</button>` : "") +
-        (moved ? `<span class="moved-n">${plural(moved, "stop moved by hand", "stops moved by hand")}</span>` : "");
+        (moved ? `<span class="moved-n">${plural(moved, "stop moved by hand", "stops moved by hand")}</span>` : "") +
+        `<span class="map-split-eta" data-eta="route-${n}"></span>`;
     }
 
     const anyOff = counts.has(0);
@@ -2495,7 +2606,8 @@ const MAP = (() => {
         <div class="part">
           <span class="part-tag" style="--tone:${ink().part[pt.tone]}">${pt.letter}</span>
           <div class="part-t"><b>${plural(pt.parcels, "parcel", "parcels")} · ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"}</b>
-          <span>${esc(describe(pt))}</span></div>
+          <span>${esc(describe(pt))}</span>
+          <span class="part-eta" data-eta="part-${pt.letter}"></span></div>
           <button class="btn secondary sm part-copy" type="button" data-partcopy="${pt.letter}">Copy</button>
         </div>`).join("") + `</div>` +
       (parts.moved ? `<p class="part-note">${plural(parts.moved, "stop has", "stops have")} been moved by hand.</p>`
@@ -2546,6 +2658,7 @@ const MAP = (() => {
     $("mapWrap").hidden = false;
     $("mapIntro").hidden = true;
     $("mapRefresh").hidden = false;
+    $("mapTraffic").hidden = false;
     try { localStorage.setItem(SHOW_KEY, "1"); } catch (e) {}
     $("mapMissing").hidden = true; $("mapMissing").innerHTML = "";
 
@@ -2572,6 +2685,8 @@ const MAP = (() => {
       el.addEventListener("pointerup", bandEnd, true);
       el.addEventListener("pointercancel", () => { bandFrom = null; $("mapBand").hidden = true; }, true);
     }
+    // once the map exists, bring in the traffic layer if it was left on
+    setTraffic(trafficOn);
 
     let geo = readGeo();
     const unknown = drops.filter(d => geo[norm(d.key)] === undefined && geo[norm(d.district)] === undefined).length;
@@ -2604,7 +2719,7 @@ const MAP = (() => {
     });
 
     parts = currentSplit();
-    paint(); chips(); splitTable(); editBar(); pickPanel();
+    paint(); chips(); splitTable(); editBar(); pickPanel(); renderEtas();
     if (editing) setEditing(true);
     if (marks.length){
       if (marks.length === 1) map.setView(marks[0].getLatLng(), 14);
@@ -2621,16 +2736,45 @@ const MAP = (() => {
   function reflow(){
     parts = currentSplit();
     if (!parts && editing) setEditing(false);
-    paint(); chips(); splitTable(); editBar(); pickPanel();
+    paint(); chips(); splitTable(); editBar(); pickPanel(); renderEtas();
     if (parts && map){
       const pts = parts.flatMap(pt => pt.items).map(d => d.at);
       if (pts.length > 1) map.fitBounds(L.latLngBounds(pts).pad(0.15));
     }
   }
 
+  /* ETA is shown on the picked route and, when it's split, on each driver.
+     We render empty placeholders, then fill them when TomTom answers. No
+     key or the request fails: the placeholders stay empty, nothing shouts
+     about it. */
+  async function renderEtas(){
+    if (!(await TOMTOM.getKey())) return;
+    const jobs = [];
+    const n = Number(pick);
+    if (n && pick !== "all"){
+      const pts = drops.filter(d => d.route === n && d.at).map(d => d.at);
+      if (pts.length >= 2) jobs.push({ id: `route-${n}`, pts });
+    }
+    if (parts) parts.forEach(pt => {
+      const pts = pt.items.map(d => d.at).filter(Boolean);
+      if (pts.length >= 2) jobs.push({ id: `part-${pt.letter}`, pts });
+    });
+    jobs.forEach(async j => {
+      const start = document.querySelector(`[data-eta="${j.id}"]`);
+      if (!start) return;
+      if (!start.textContent) start.innerHTML = `<span class="eta-wait">estimating…</span>`;
+      const got = await TOMTOM.eta(j.pts);
+      const cur = document.querySelector(`[data-eta="${j.id}"]`);
+      if (!cur) return;
+      if (!got){ cur.innerHTML = ""; return; }
+      cur.innerHTML = `~ <b>${TOMTOM.fmt(got.totalSec)}</b> <small>with traffic, 2 min a drop</small>`;
+    });
+  }
+
   /* ---------- wiring ---------- */
   splits = readSplits(); moves = readMoves();
   $("mapShow").addEventListener("click", build);
+  $("mapTraffic").addEventListener("click", () => setTraffic(!trafficOn));
   $("mapRefresh").addEventListener("click", () => {
     const g = readGeo();
     Object.keys(g).forEach(k => { if (g[k] === null) delete g[k]; });

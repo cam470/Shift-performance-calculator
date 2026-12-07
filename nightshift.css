@@ -1481,6 +1481,15 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 .part-t b{display:block;font-size:var(--ns-fs-sm)}
 .part-t span{display:block;color:var(--ns-muted);font-size:var(--ns-fs-xs);line-height:1.5}
 .part-note{margin:10px 0 0;color:var(--ns-muted);font-size:var(--ns-fs-xs);line-height:1.5}
+/* ETA: a single, calm line - the number carries it, the label whispers */
+.part-eta{display:block;margin-top:3px;color:var(--ns-ink-2);font-size:var(--ns-fs-xs);line-height:1.5}
+.part-eta b{display:inline;font-size:inherit;color:var(--ns-ink);font-weight:600}
+.part-eta small{color:var(--ns-muted);font-size:inherit}
+.map-split-eta{margin-left:auto;color:var(--ns-ink-2);font-size:var(--ns-fs-sm)}
+.map-split-eta b{color:var(--ns-ink);font-weight:600}
+.map-split-eta small{color:var(--ns-muted);font-size:var(--ns-fs-xs)}
+.eta-wait{color:var(--ns-muted);font-size:inherit;font-style:italic}
+@media (max-width:640px){ .map-split-eta{margin-left:0;flex-basis:100%} }
 .miss-list{display:grid;gap:6px;margin:0;padding:0;list-style:none}
 .miss-list li{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;padding:7px 11px;border-radius:var(--ns-r-sm);background:var(--ns-wash-1)}
 .miss-list b{font-size:var(--ns-fs-sm)}
