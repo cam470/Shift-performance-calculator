@@ -1959,10 +1959,9 @@ const MAP = (() => {
         .catch(() => depotAt = false);
       return depotLoad;
     }
-    // relative-delay draws only roads that are slower than normal, so the
-     // base map shows through everywhere traffic is fine and the trouble
-     // spots have no competition. The incidents tile adds roadworks and
-     // accident icons on top.
+    // relative-delay draws only roads that are slower than normal, so the base
+    // map shows through everywhere traffic is fine. The incidents tile adds
+    // roadworks and accident icons on top.
     const flowTile = k => `https://api.tomtom.com/traffic/map/4/tile/flow/relative-delay/{z}/{x}/{y}.png?key=${encodeURIComponent(k)}&thickness=4`;
     const incidentTile = k => `https://api.tomtom.com/traffic/map/4/tile/incidents/s3/{z}/{x}/{y}.png?key=${encodeURIComponent(k)}`;
 
