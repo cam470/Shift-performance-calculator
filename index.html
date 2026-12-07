@@ -325,6 +325,7 @@
         <div class="card-head">
           <h2><span class="rp-n">2</span>Routes</h2>
           <div class="rp-head-btns">
+            <button class="icon-btn" id="rpEtaRefresh" type="button" hidden title="Refresh ETAs" aria-label="Refresh route times"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M21 4v5h-5"/></svg></button>
             <button class="btn secondary sm" id="rpCopy" type="button">Copy routes</button>
             <button class="btn secondary sm" id="rpNewDay" type="button">New day</button>
           </div>
@@ -354,6 +355,12 @@
         <div id="mapWrap" hidden>
           <div class="map-bar">
             <div class="map-filter" id="mapFilter" role="group" aria-label="Show a route"></div>
+            <div class="map-tk" id="mapTrafficKey" hidden aria-label="Traffic colour key">
+              <span class="tk sev">severe</span>
+              <span class="tk slow">slow</span>
+              <span class="tk sli">slight</span>
+              <span class="tk inc">incident</span>
+            </div>
             <p class="map-legend" id="mapLegend"></p>
           </div>
           <div class="map-split" id="mapSplit" hidden></div>
@@ -1767,9 +1774,12 @@ function rpRenderList(){
         ${x.parcels ? `<button class="icon-btn rp-copy1" type="button" data-rcopy="${r.num}" aria-label="Copy route ${r.num} to send to a driver" title="Copy for WhatsApp"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>` : ""}</div>
       <div class="rp-r-num"><b class="num">${rpS ? x.parcels : "–"}</b><span>parcels</span></div>
       <div class="rp-r-num"><b class="num">${rpS ? x.drops : "–"}</b><span>drops</span></div>
+      ${x.parcels ? `<div class="rp-r-eta" data-eta="route-${r.num}"></div>` : ""}
       ${open ? `<div class="rp-pcs">${pcs.map(([pc, n]) => `<span>${esc(pc)}${n > 1 ? `<i>×${n}</i>` : ""}</span>`).join("")}</div>` : ""}
     </article>`;
   }).join("");
+  // let the map fill in each route's ETA whenever it can (silent if no key)
+  if (rpS && typeof MAP !== "undefined" && MAP.renderRouteEtas) MAP.renderRouteEtas();
 }
 
 /* ---------- actions ---------- */
@@ -1811,6 +1821,9 @@ function rpPlanText(){
 $("rpCopy").addEventListener("click", async () => {
   if (!rpS) return toast("Load the forecast first", "bad");
   toast(await copyText(rpPlanText()) ? "Routes copied. Paste them into WhatsApp" : "Couldn't copy. Your browser blocked it");
+});
+$("rpEtaRefresh").addEventListener("click", () => {
+  if (typeof MAP !== "undefined" && MAP.refreshEtas) MAP.refreshEtas();
 });
 $("rpNewDay").addEventListener("click", () => {
   if (!confirm("Start a new day? This clears today's forecast.")) return;
@@ -1974,9 +1987,10 @@ const MAP = (() => {
 
     function cacheGet(sig){
       try { const all = JSON.parse(localStorage.getItem(ETA_KEY) || "{}");
-        const e = all[sig]; if (e && Date.now() - e.t < TTL) return e.v; }
+        const e = all[sig]; if (e && Date.now() - e.t < TTL) return { v: e.v, t: e.t }; }
       catch (e) {} return null;
     }
+    function cacheClear(){ try { localStorage.removeItem(ETA_KEY); } catch (e) {} }
     function cachePut(sig, v){
       try {
         const all = JSON.parse(localStorage.getItem(ETA_KEY) || "{}");
@@ -2001,7 +2015,7 @@ const MAP = (() => {
       const path = depot ? [depot, ...seq.map(s => s.at), depot] : seq.map(s => s.at);
       const sig = path.map(p => r5(p[0]) + "," + r5(p[1])).join(";");
       const hit = cacheGet(sig);
-      if (hit) return { driveSec: hit.driveSec, serviceSec, totalSec: hit.driveSec + serviceSec, depot: !!depot };
+      if (hit) return { driveSec: hit.v.driveSec, serviceSec, totalSec: hit.v.driveSec + serviceSec, depot: !!depot, fetchedAt: hit.t };
       if (live.has(sig)) return live.get(sig);
       const url = `https://api.tomtom.com/routing/1/calculateRoute/` +
         path.map(p => p[0] + "," + p[1]).join(":") +
@@ -2012,8 +2026,9 @@ const MAP = (() => {
         const sum = j.routes && j.routes[0] && j.routes[0].summary;
         if (!sum) throw new Error("no summary");
         const driveSec = sum.travelTimeInSeconds || 0;
+        const now = Date.now();
         cachePut(sig, { driveSec });
-        return { driveSec, serviceSec, totalSec: driveSec + serviceSec, depot: !!depot };
+        return { driveSec, serviceSec, totalSec: driveSec + serviceSec, depot: !!depot, fetchedAt: now };
       }).catch(() => null).finally(() => live.delete(sig));
       live.set(sig, p); return p;
     }
@@ -2025,7 +2040,17 @@ const MAP = (() => {
       const h = Math.floor(m / 60), r = m % 60;
       return r ? `${h}h ${r}m` : `${h}h`;
     }
-    return { getKey, flowTile, incidentTile, eta, fmt };
+    // "updated just now", "updated 3 min ago", "updated 1h 20m ago"
+    function ago(then){
+      if (!then) return "";
+      const s = Math.round((Date.now() - then) / 1000);
+      if (s < 45) return "just now";
+      const m = Math.round(s / 60);
+      if (m < 60) return m + " min ago";
+      const h = Math.floor(m / 60); const r = m % 60;
+      return r ? `${h}h ${r}m ago` : `${h}h ago`;
+    }
+    return { getKey, getDepot, flowTile, incidentTile, eta, fmt, ago, cacheClear };
   })();
 
   const TRAFFIC_KEY = "routeTrafficOn";
@@ -2038,6 +2063,7 @@ const MAP = (() => {
     const btn = $("mapTraffic");
     if (btn){ btn.classList.toggle("primary", on); btn.classList.toggle("secondary", !on); btn.setAttribute("aria-pressed", on ? "true" : "false"); }
     $("mapBox") && $("mapBox").classList.toggle("traffic-on", on);
+    $("mapTrafficKey") && ($("mapTrafficKey").hidden = !on);
     if (!map) return;
     if (!on){
       if (flowLayer){ flowLayer.remove(); flowLayer = null; }
@@ -2730,8 +2756,10 @@ const MAP = (() => {
       el.addEventListener("pointerup", bandEnd, true);
       el.addEventListener("pointercancel", () => { bandFrom = null; $("mapBand").hidden = true; }, true);
     }
-    // once the map exists, bring in the traffic layer if it was left on
+    // once the map exists, bring in the traffic layer if it was left on,
+    // and drop a pin on the depot (silently skipped if there isn't one)
     setTraffic(trafficOn);
+    addDepotMarker();
 
     let geo = readGeo();
     const unknown = drops.filter(d => geo[norm(d.key)] === undefined && geo[norm(d.district)] === undefined).length;
@@ -2788,6 +2816,78 @@ const MAP = (() => {
     }
   }
 
+  /* A small home pin on the depot so you can see where the round starts
+     and ends. Added once, kept on top so it doesn't vanish under dots. */
+  let depotMarker = null;
+  async function addDepotMarker(){
+    if (!map || depotMarker) return;
+    const at = await TOMTOM.getDepot();
+    if (!at) return;
+    const icon = L.divIcon({
+      className: "map-depot",
+      html: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 4l9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>`,
+      iconSize: [30, 30], iconAnchor: [15, 15]
+    });
+    depotMarker = L.marker(at, { icon, zIndexOffset: 1000, title: "Depot" }).addTo(map);
+    depotMarker.bindPopup("<b>Depot</b>");
+  }
+
+  /* -------- ETAs on the route cards in step 2 --------
+     The route list renders a `<div data-eta="route-N"></div>` per route.
+     This walks every one in the page, geocodes any postcodes we haven't
+     seen before (once, batched), and fills each span. */
+  async function renderRouteEtas(){
+    if (!rpParsed || !rpParsed.rows.length) return;
+    if (!(await TOMTOM.getKey())) return;
+    $("rpEtaRefresh").hidden = false;
+    // one Go: gather every route that has a data-eta placeholder in the DOM
+    const els = document.querySelectorAll('[data-eta^="route-"]');
+    if (!els.length) return;
+    const wanted = new Set();
+    els.forEach(el => { const n = Number(el.dataset.eta.slice(6)); if (n) wanted.add(n); });
+
+    // build the stops per route from the raw rows (don't depend on map having opened)
+    const perRoute = new Map();
+    rpParsed.rows.forEach(p => {
+      if (!wanted.has(p.route)) return;
+      if (!perRoute.has(p.route)) perRoute.set(p.route, new Map());
+      const by = perRoute.get(p.route);
+      if (!by.has(p.key)) by.set(p.key, { key: p.key, district: p.district, route: p.route, parcels: 0, exact: !!p.full });
+      by.get(p.key).parcels += p.qty;
+    });
+
+    // geocode anything missing, in one background pass (silent note)
+    const needed = [];
+    perRoute.forEach(by => by.forEach(d => needed.push(d)));
+    const geo0 = readGeo();
+    const missing = needed.some(d => geo0[norm(d.key)] === undefined && geo0[norm(d.district)] === undefined);
+    if (missing){
+      try { await geocode(needed); } catch (e) { return; }
+    }
+    const geo = readGeo();
+
+    // fire one eta() per route, update DOM as each lands
+    perRoute.forEach(async (by, n) => {
+      const stops = [...by.values()].map(d => {
+        d.at = geo[norm(d.key)] || geo[norm(d.district)] || null; return d;
+      }).filter(d => d.at);
+      const el = () => document.querySelector(`[data-eta="route-${n}"]`);
+      const start = el(); if (!start) return;
+      start.innerHTML = `<span class="eta-wait">estimating…</span>`;
+      const got = await TOMTOM.eta(stops);
+      const cur = el(); if (!cur) return;
+      if (!got){ cur.innerHTML = ""; return; }
+      cur.innerHTML = `~ <b>${TOMTOM.fmt(got.totalSec)}</b> <small>${got.depot ? "depot to depot" : "on the round"} · ${TOMTOM.ago(got.fetchedAt)}</small>`;
+    });
+  }
+
+  function refreshEtas(){
+    TOMTOM.cacheClear();
+    renderRouteEtas();
+    renderEtas();
+    toast("Fetching fresh ETAs…");
+  }
+
   /* ETA is shown on the picked route and, when it's split, on each driver.
      We render empty placeholders, then fill them when TomTom answers. No
      key or the request fails: the placeholders stay empty, nothing shouts
@@ -2812,7 +2912,7 @@ const MAP = (() => {
       const cur = document.querySelector(`[data-eta="${j.id}"]`);
       if (!cur) return;
       if (!got){ cur.innerHTML = ""; return; }
-      cur.innerHTML = `~ <b>${TOMTOM.fmt(got.totalSec)}</b> <small>${got.depot ? "depot to depot, with traffic" : "with traffic"}</small>`;
+      cur.innerHTML = `~ <b>${TOMTOM.fmt(got.totalSec)}</b> <small>${got.depot ? "depot to depot, with traffic" : "with traffic"} · ${TOMTOM.ago(got.fetchedAt)}</small>`;
     });
   }
 
@@ -2824,7 +2924,9 @@ const MAP = (() => {
     const g = readGeo();
     Object.keys(g).forEach(k => { if (g[k] === null) delete g[k]; });
     writeGeo(g);
+    TOMTOM.cacheClear();
     build();
+    renderRouteEtas();
   });
   $("mapFilter").addEventListener("click", e => {
     const b = e.target.closest("[data-pick]"); if (!b) return;
@@ -2915,6 +3017,8 @@ const MAP = (() => {
       if (map) setTimeout(() => map.invalidateSize(), 60);
     },
     refresh(){ if (!$("mapWrap").hidden) build(); },
+    renderRouteEtas(){ renderRouteEtas(); },
+    refreshEtas(){ refreshEtas(); },
     // one route's message, with the split spelled out if it has one
     routeText(num){
       const x = rpS && rpS.routes.find(y => y.num === num);
