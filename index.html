@@ -1922,7 +1922,12 @@ const MAP = (() => {
         .catch(() => key = false);
       return keyLoad;
     }
-    const trafficTile = k => `https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${encodeURIComponent(k)}`;
+    // relative-delay draws only roads that are slower than normal, so the
+     // base map shows through everywhere traffic is fine and the trouble
+     // spots have no competition. The incidents tile adds roadworks and
+     // accident icons on top.
+    const flowTile = k => `https://api.tomtom.com/traffic/map/4/tile/flow/relative-delay/{z}/{x}/{y}.png?key=${encodeURIComponent(k)}&thickness=10`;
+    const incidentTile = k => `https://api.tomtom.com/traffic/map/4/tile/incidents/s3/{z}/{x}/{y}.png?key=${encodeURIComponent(k)}`;
 
     // zig-zagging stops give nonsense ETAs, so nearest-neighbour them first
     function order(stops){
@@ -1992,11 +1997,11 @@ const MAP = (() => {
       const h = Math.floor(m / 60), r = m % 60;
       return r ? `${h}h ${r}m` : `${h}h`;
     }
-    return { getKey, trafficTile, eta, fmt };
+    return { getKey, flowTile, incidentTile, eta, fmt };
   })();
 
   const TRAFFIC_KEY = "routeTrafficOn";
-  let trafficLayer = null, trafficOn = false;
+  let flowLayer = null, incidentLayer = null, trafficOn = false;
   try { trafficOn = localStorage.getItem(TRAFFIC_KEY) === "1"; } catch (e) {}
 
   async function setTraffic(on){
@@ -2004,13 +2009,21 @@ const MAP = (() => {
     try { localStorage.setItem(TRAFFIC_KEY, on ? "1" : "0"); } catch (e) {}
     const btn = $("mapTraffic");
     if (btn){ btn.classList.toggle("primary", on); btn.classList.toggle("secondary", !on); btn.setAttribute("aria-pressed", on ? "true" : "false"); }
+    $("mapBox") && $("mapBox").classList.toggle("traffic-on", on);
     if (!map) return;
-    if (!on){ if (trafficLayer){ trafficLayer.remove(); trafficLayer = null; } return; }
+    if (!on){
+      if (flowLayer){ flowLayer.remove(); flowLayer = null; }
+      if (incidentLayer){ incidentLayer.remove(); incidentLayer = null; }
+      return;
+    }
     const k = await TOMTOM.getKey();
     if (!k){ toast("Traffic needs a TomTom key in tomtom-config.js", "bad"); return setTraffic(false); }
-    if (!trafficLayer){
-      trafficLayer = L.tileLayer(TOMTOM.trafficTile(k), { maxZoom: 22, opacity: .85, zIndex: 400,
+    if (!flowLayer){
+      flowLayer = L.tileLayer(TOMTOM.flowTile(k), { maxZoom: 22, opacity: 1, zIndex: 400,
         attribution: '&copy; <a href="https://www.tomtom.com">TomTom</a> traffic' }).addTo(map);
+    }
+    if (!incidentLayer){
+      incidentLayer = L.tileLayer(TOMTOM.incidentTile(k), { maxZoom: 22, opacity: 1, zIndex: 410 }).addTo(map);
     }
   }
 
