@@ -1593,16 +1593,6 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 .wk-pill b{color:var(--ns-ink);font-weight:600}
 .wk-pill small{color:var(--ns-muted);margin-left:4px}
 
-/* DSP turnout card */
-.dsp-card{margin-top:12px;padding:12px;background:var(--ns-wash-1);border:1px solid var(--ns-line);border-radius:var(--ns-r-md)}
-.dsp-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:10px}
-.dsp-head span{color:var(--ns-muted);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
-.dsp-head small{color:var(--ns-ink-2);font-variant-numeric:tabular-nums}
-.dsp-grid{display:grid;grid-template-columns:1fr auto auto;gap:6px 10px;align-items:center}
-.dsp-grid .dsp-name{color:var(--ns-ink-2);font-size:14px}
-.dsp-grid .dsp-plan{color:var(--ns-muted);font-size:13px;font-variant-numeric:tabular-nums;text-align:right}
-.dsp-grid .dsp-act{width:64px;height:36px;font-size:15px;text-align:center;font-variant-numeric:tabular-nums}
-.dsp-grid .dsp-row.short .dsp-act{border-color:var(--ns-accent-bad,#D81C21)}
 
 /* Week editor dialog */
 .wk-dlg{position:fixed;inset:0;z-index:70;display:grid;place-items:center;padding:16px;background:rgba(6,7,11,.86);overflow:auto}
