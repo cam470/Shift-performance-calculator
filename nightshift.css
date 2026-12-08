@@ -1630,3 +1630,34 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 .wk-details > summary::before{content:"▸ ";color:var(--ns-muted);display:inline-block;transition:transform .15s}
 .wk-details[open] > summary::before{content:"▾ "}
 .wk-details > summary small{color:var(--ns-muted);margin-left:6px;font-weight:400}
+
+/* Week forecast card on the shift tab */
+.wk-card .card-head{align-items:center}
+.wk-card-ctl{display:flex;align-items:center;gap:12px}
+.wk-card-meta{color:var(--ns-muted);font-size:12px}
+.wk-card .wk-sub-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.wk-card .wk-sub-table thead th{color:var(--ns-muted);font-size:11px;letter-spacing:.06em;
+  text-transform:uppercase;padding:6px 8px;text-align:right;font-weight:600;border-bottom:1px solid var(--ns-line)}
+.wk-card .wk-sub-table thead tr:first-child th{text-align:center;padding-bottom:2px;border-bottom:none}
+.wk-card .wk-sub-table thead th.wk-am-h{color:#6AA3FF}
+.wk-card .wk-sub-table thead th.wk-pm-h{color:#FF9A3C}
+.wk-card .wk-sub-table thead th.wk-day{text-align:left;padding-left:12px}
+.wk-card .wk-sub-table td{padding:10px 8px;text-align:right;font-size:15px;color:var(--ns-ink);
+  border-bottom:1px solid var(--ns-line)}
+.wk-card .wk-sub-table tbody tr:last-child td{border-bottom:none}
+.wk-card .wk-sub-table td.wk-day{text-align:left;padding-left:12px;color:var(--ns-ink-2);font-weight:600}
+.wk-card .wk-sub-table td.wk-sep{border-left:1px solid var(--ns-line)}
+.wk-card .wk-sub-table td.wk-sub{color:var(--ns-muted);font-size:12px;padding-left:4px}
+.wk-card .wk-sub-table tr.is-today td{background:var(--ns-wash-1)}
+.wk-card .wk-sub-table tr.is-today td.wk-day{color:var(--ns-ink);position:relative}
+.wk-card .wk-sub-table tr.is-today td.wk-day::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;
+  border-radius:2px;background:var(--ns-accent,#B32D5C)}
+.wk-card .wk-empty{padding:20px 16px;color:var(--ns-muted);text-align:center;font-size:14px}
+.wk-card .wk-empty b{color:var(--ns-ink);font-weight:600;display:block;margin-bottom:4px}
+.wk-card .wk-totals{display:flex;gap:14px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid var(--ns-line);
+  color:var(--ns-muted);font-size:12px}
+.wk-card .wk-totals b{color:var(--ns-ink);font-variant-numeric:tabular-nums;font-weight:600;margin-left:4px}
+@media (max-width:620px){
+  .wk-card .wk-sub-table td{padding:8px 6px;font-size:14px}
+  .wk-card .wk-sub-table td.wk-day{padding-left:8px}
+}

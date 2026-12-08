@@ -131,10 +131,6 @@
             <input type="number" id="pd" min="0" inputmode="numeric" aria-label="Planned drivers">
             <input type="number" id="ad" min="0" inputmode="numeric" aria-label="Actual drivers">
           </div>
-          <div class="wk-strip" id="wkStrip" hidden>
-            <div class="wk-line"><span class="wk-lbl">Week forecast</span><span class="wk-val" id="wkStripVal">—</span><button class="link" id="wkEdit" type="button" hidden>Edit week</button></div>
-            <div class="wk-outlook" id="wkOutlook"></div>
-          </div>
         </section>
 
         <section class="card results-card">
@@ -215,6 +211,19 @@
           <div><span>Margin vs 98%</span><b id="sMargin">–</b></div>
           <div><span>Parcels delivered</span><b id="sDelivered">–</b><small>Doesn't affect FTDS</small></div>
         </div>
+      </section>
+
+      <section class="card wk-card" id="wkCard" hidden>
+        <div class="card-head">
+          <h2>Week forecast</h2>
+          <div class="wk-card-ctl">
+            <span class="wk-card-meta" id="wkCardMeta"></span>
+            <button class="btn secondary sm" id="wkCardEdit" type="button" hidden>
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L20 8l-4-4L4 16v4z"/></svg>Edit week
+            </button>
+          </div>
+        </div>
+        <div id="wkCardBody"></div>
       </section>
 
     </main>
@@ -823,32 +832,58 @@ function wkPrefillShift(){
   if (!$("pd").value && data.drivers) $("pd").value = data.drivers;
 }
 
-function wkRenderStrip(){
+function wkRenderCard(){
+  const card = $("wkCard"); card.hidden = false;
   const key = WK.currentKeyForDate($("date").value);
   const wk = WK.get(key);
-  const strip = $("wkStrip"); strip.hidden = false;
+  const admin = profile && profile.role === "admin";
+  $("wkCardEdit").hidden = !admin;
+  $("wkCardMeta").textContent = `wk ${key.slice(-2)} · ${key.slice(0,4)}`;
+  const body = $("wkCardBody");
   if (!wk){
-    $("wkStripVal").textContent = "Not set for this week";
-    $("wkOutlook").innerHTML = "";
+    body.innerHTML = `<div class="wk-empty">
+      <b>No forecast set for this week</b>
+      ${admin ? "Tap Edit week to paste in this Monday's numbers." : "Ask an admin to set this week's forecast."}
+    </div>`;
     return;
   }
-  const niceKey = key.replace("-W", " · wk ");
-  const di = WK.dayIndex($("date").value);
-  const row = wk.days[di];
-  const todayTxt = (row && (row.am.parcels || row.pm.parcels))
-    ? `${row.am.parcels || 0} AM · ${row.pm.parcels || 0} PM`
-    : "nothing scheduled";
-  $("wkStripVal").textContent = `${niceKey} · today ${todayTxt}`;
-  const pills = [];
   const labels = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
-  for (let step = 1; step <= 2; step++){
-    const i = (di + step) % 7;
-    const r = wk.days[i]; if (!r) continue;
-    const am = r.am.parcels ? `${r.am.parcels}p · ${r.am.drivers || "?"}d` : "—";
-    pills.push(`<span class="wk-pill">${labels[i]} AM <b>${am}</b></span>`);
-  }
-  $("wkOutlook").innerHTML = pills.join("");
+  const di = WK.dayIndex($("date").value);
+  const fmt = n => n ? Number(n).toLocaleString() : "–";
+  const dayNum = (dayIdx) => {
+    const start = new Date(wk.start + "T12:00:00");
+    const d = new Date(start); d.setDate(d.getDate() + dayIdx);
+    return d.getDate();
+  };
+  let totAmP = 0, totPmP = 0, totAmD = 0, totPmD = 0;
+  const rows = labels.map((lbl, i) => {
+    const r = wk.days[i] || { am: WK.blankShift(), pm: WK.blankShift() };
+    totAmP += Number(r.am.parcels) || 0; totPmP += Number(r.pm.parcels) || 0;
+    totAmD += Number(r.am.drivers) || 0; totPmD += Number(r.pm.drivers) || 0;
+    const today = i === di;
+    return `<tr class="${today ? "is-today" : ""}">
+      <td class="wk-day">${lbl}<span class="wk-sub"> ${dayNum(i)}</span></td>
+      <td>${fmt(r.am.parcels)}</td>
+      <td>${fmt(r.am.drivers)}</td>
+      <td class="wk-sep">${fmt(r.pm.parcels)}</td>
+      <td>${fmt(r.pm.drivers)}</td>
+    </tr>`;
+  }).join("");
+  body.innerHTML = `<table class="wk-sub-table">
+    <thead>
+      <tr><th class="wk-day"></th><th colspan="2" class="wk-am-h">AM</th><th colspan="2" class="wk-pm-h wk-sep">PM</th></tr>
+      <tr><th class="wk-day">Day</th><th>Parcels</th><th>Drivers</th><th class="wk-sep">Parcels</th><th>Drivers</th></tr>
+    </thead>
+    <tbody>${rows}</tbody>
+  </table>
+  <div class="wk-totals">
+    <span>Week total<b>${fmt(totAmP + totPmP)} parcels</b></span>
+    <span>AM<b>${fmt(totAmP)} · ${totAmD} drv</b></span>
+    <span>PM<b>${fmt(totPmP)} · ${totPmD} drv</b></span>
+  </div>`;
 }
+// Legacy name kept so the rest of the code can keep calling it.
+const wkRenderStrip = wkRenderCard;
 
 function wkEditorOpen(){
   const dateStr = $("date").value || today();
@@ -919,10 +954,9 @@ async function wkSyncForDate(dateStr){
 }
 
 function wkApplyRole(){
-  // The Edit week button is only shown to admins; staff see the strip
-  // (and get prefilled values) but cannot open the editor.
+  // Edit week is admin-only; everyone else sees the card read-only.
   const admin = profile && profile.role === "admin";
-  $("wkEdit").hidden = !admin;
+  $("wkCardEdit").hidden = !admin;
 }
 
 /* ---------- wiring ---------- */
@@ -934,7 +968,7 @@ $("ftdsVol").addEventListener("input", () => {
 FIELDS.forEach(f => $(f).addEventListener("input", render));
 document.querySelectorAll("[data-shift]").forEach(b => b.addEventListener("click", () => { setShift(b.dataset.shift); wkPrefillShift(); render(); }));
 $("date").addEventListener("change", () => { wkSyncForDate($("date").value); render(); });
-$("wkEdit").addEventListener("click", wkEditorOpen);
+$("wkCardEdit").addEventListener("click", wkEditorOpen);
 $("wkDlgClose").addEventListener("click", wkEditorClose);
 $("wkDlgCancel").addEventListener("click", wkEditorClose);
 $("wkDlgSave").addEventListener("click", wkEditorSave);
