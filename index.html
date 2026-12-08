@@ -625,9 +625,21 @@ function saveDraft(){
 }
 function clearForm(){
   FIELDS.forEach(f => $(f).value = "");
-  $("date").value = today();
+  const auto = autoShiftDate();
+  $("date").value = auto.date;
   volLinked = true;
-  setShift(new Date().getHours() < 12 ? "AM" : "PM");
+  setShift(auto.shift);
+}
+// 00:00-12:59 -> AM, today. 13:00-21:59 -> PM, today. 22:00-23:59 -> AM, tomorrow.
+function autoShiftDate(){
+  const now = new Date();
+  const h = now.getHours();
+  let shift, d = new Date(now);
+  if (h >= 22){ shift = "AM"; d.setDate(d.getDate() + 1); }
+  else if (h >= 13) shift = "PM";
+  else shift = "AM";
+  const iso = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  return { shift, date: iso };
 }
 function loadDraft(){
   clearForm();
@@ -635,7 +647,7 @@ function loadDraft(){
     const d = JSON.parse(localStorage.getItem(draftKey()) || "null");
     if (!d) return;
     FIELDS.forEach(f => { if (typeof d[f] === "string") $(f).value = d[f]; });
-    if (!$("date").value) $("date").value = today();
+    if (!$("date").value) $("date").value = autoShiftDate().date;
     volLinked = !$("ftdsVol").value || $("ftdsVol").value === $("av").value;
     if (d.shift) setShift(d.shift);
   } catch (e) {}
