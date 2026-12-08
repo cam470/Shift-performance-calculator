@@ -23,6 +23,8 @@
 <script src="training-content.js"></script>
 <!-- Route names and postcodes live in routes-config.js. Keep it in the same folder. -->
 <script src="routes-config.js"></script>
+<!-- Which DSP covers which route numbers. -->
+<script src="dsp-config.js"></script>
 <script>
   /* Theme: Light, Dark or Auto (Auto follows the phone or computer).
      Chosen before the page draws so it never flashes the wrong colours.
@@ -128,6 +130,14 @@
             <span class="mx-r">Drivers</span>
             <input type="number" id="pd" min="0" inputmode="numeric" aria-label="Planned drivers">
             <input type="number" id="ad" min="0" inputmode="numeric" aria-label="Actual drivers">
+          </div>
+          <div class="wk-strip" id="wkStrip" hidden>
+            <div class="wk-line"><span class="wk-lbl">Week forecast</span><span class="wk-val" id="wkStripVal">—</span><button class="link" id="wkEdit" type="button">Edit week</button></div>
+            <div class="wk-outlook" id="wkOutlook"></div>
+          </div>
+          <div class="dsp-card" id="dspCard" hidden>
+            <div class="dsp-head"><span>DSP turnout</span><small id="dspSum">—</small></div>
+            <div class="dsp-grid" id="dspGrid"></div>
           </div>
         </section>
 
@@ -380,6 +390,46 @@
   </div>
 </div>
 
+<div class="wk-dlg" id="wkDlg" hidden role="dialog" aria-label="Weekly forecast">
+  <div class="wk-dlg-card">
+    <header class="wk-dlg-head">
+      <div>
+        <h2 id="wkDlgTitle">Weekly forecast</h2>
+        <p class="wk-dlg-sub" id="wkDlgSub">Type in the AM and PM forecast for this week. Saved on this device.</p>
+      </div>
+      <button class="icon-btn" id="wkDlgClose" type="button" aria-label="Close">✕</button>
+    </header>
+    <div class="wk-dlg-body">
+      <div class="wk-weeksel">
+        <label>Week starting<input type="date" id="wkStart"></label>
+        <button class="btn secondary sm" id="wkClear" type="button">Clear week</button>
+      </div>
+      <div class="wk-table-wrap">
+        <table class="wk-table" id="wkTable">
+          <thead><tr><th>Day</th><th colspan="3" class="wk-am">AM</th><th colspan="3" class="wk-pm">PM</th></tr>
+          <tr><th></th><th>Parcels</th><th>Stops</th><th>Drivers</th><th>Parcels</th><th>Stops</th><th>Drivers</th></tr></thead>
+          <tbody id="wkBody"></tbody>
+        </table>
+      </div>
+      <details class="wk-details" id="wkDspWrap">
+        <summary>DSP driver split <small>(optional, enables per-DSP coverage tracking)</small></summary>
+        <div class="wk-table-wrap" style="margin-top:8px">
+          <table class="wk-table" id="wkDspTable">
+            <thead>
+              <tr><th>Day</th><th colspan="3" class="wk-am">AM</th><th colspan="3" class="wk-pm">PM</th></tr>
+              <tr><th></th></tr>
+            </thead>
+            <tbody id="wkDspBody"></tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+    <footer class="wk-dlg-foot">
+      <button class="btn secondary" id="wkDlgCancel" type="button">Cancel</button>
+      <button class="btn primary" id="wkDlgSave" type="button">Save week</button>
+    </footer>
+  </div>
+</div>
 <div class="rp-show" id="rpShow" hidden role="dialog" aria-label="Today's routes">
   <button class="icon-btn rp-show-x" id="rpShowClose" type="button" aria-label="Close">✕</button>
   <div class="rp-poster" id="rpPoster"></div>
@@ -656,8 +706,8 @@ function loadDraft(){
 /* ---------- reset ---------- */
 function resetShift(){
   if (!confirm("Clear this shift and start the next one?")) return;
-  try { localStorage.removeItem(draftKey()); } catch (e) {}
-  clearForm(); render();
+  try { localStorage.removeItem(draftKey()); localStorage.removeItem(wkTurnoutKey()); } catch (e) {}
+  clearForm(); wkPrefillShift(); wkRenderStrip(); render();
   toast("Ready for the next shift");
 }
 
@@ -709,6 +759,203 @@ $("copySummary").addEventListener("click", async () => {
   } else toast("Couldn't copy. Your browser blocked it", "bad");
 });
 
+/* ---------- weekly forecast ----------
+   Pasted from the Monday allocation sheet; kept on this device. Four
+   rolling weeks are stored. The current week prefills Planned volume
+   and drivers for the opening shift, and feeds the DSP turnout card. */
+const WK = (function(){
+  const KEY = "weekFcst:v1";
+  const DAYS = ["mon","tue","wed","thu","fri","sat","sun"];
+  function isoKey(d){
+    const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+    const day = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - day);
+    const yr = t.getUTCFullYear();
+    const w = Math.ceil((((t - Date.UTC(yr,0,1)) / 86400000) + 1) / 7);
+    return yr + "-W" + String(w).padStart(2, "0");
+  }
+  function mondayOf(d){
+    const t = new Date(d); const day = (t.getDay() + 6) % 7;
+    t.setDate(t.getDate() - day); t.setHours(0,0,0,0); return t;
+  }
+  function isoFromDate(d){ return new Date(d - d.getTimezoneOffset()*60000).toISOString().slice(0,10); }
+  function blankShift(){ return { parcels:"", stops:"", drivers:"", dsp:{ein:"", ind:"", h2o:""} }; }
+  function blankWeek(start){
+    return { start, days: DAYS.map(() => ({ am: blankShift(), pm: blankShift() })) };
+  }
+  function readAll(){ try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { return {}; } }
+  function writeAll(a){ try { localStorage.setItem(KEY, JSON.stringify(a)); } catch (e) {} }
+  function prune(a){
+    const keys = Object.keys(a).sort().slice(-4);
+    const out = {}; keys.forEach(k => out[k] = a[k]); return out;
+  }
+  function get(weekKey){ const a = readAll(); return a[weekKey] || null; }
+  function set(weekKey, data){ const a = readAll(); a[weekKey] = data; writeAll(prune(a)); }
+  function remove(weekKey){ const a = readAll(); delete a[weekKey]; writeAll(a); }
+  function currentKeyForDate(dateStr){
+    const d = dateStr ? new Date(dateStr + "T12:00:00") : new Date();
+    return isoKey(mondayOf(d));
+  }
+  function dayIndex(dateStr){
+    const d = dateStr ? new Date(dateStr + "T12:00:00") : new Date();
+    return (d.getDay() + 6) % 7;
+  }
+  function lookup(dateStr, shiftAMPM){
+    const wk = get(currentKeyForDate(dateStr));
+    if (!wk) return null;
+    const row = wk.days[dayIndex(dateStr)];
+    if (!row) return null;
+    return row[shiftAMPM.toLowerCase()] || null;
+  }
+  return { KEY, DAYS, isoKey, mondayOf, isoFromDate, blankShift, blankWeek,
+           readAll, get, set, remove, currentKeyForDate, dayIndex, lookup };
+})();
+
+function wkPrefillShift(){
+  const dateStr = $("date").value || today();
+  const data = WK.lookup(dateStr, shift);
+  if (!data) { wkRenderDsp(null); return; }
+  if (!$("pv").value && data.parcels) $("pv").value = data.parcels;
+  if (!$("pd").value && data.drivers) $("pd").value = data.drivers;
+  wkRenderDsp(data);
+}
+
+function wkRenderStrip(){
+  const key = WK.currentKeyForDate($("date").value);
+  const wk = WK.get(key);
+  const strip = $("wkStrip"); strip.hidden = false;
+  if (!wk){
+    $("wkStripVal").textContent = "Not set for this week";
+    $("wkOutlook").innerHTML = "";
+    return;
+  }
+  const niceKey = key.replace("-W", " · wk ");
+  const di = WK.dayIndex($("date").value);
+  const row = wk.days[di];
+  const todayTxt = (row && (row.am.parcels || row.pm.parcels))
+    ? `${row.am.parcels || 0} AM · ${row.pm.parcels || 0} PM`
+    : "nothing scheduled";
+  $("wkStripVal").textContent = `${niceKey} · today ${todayTxt}`;
+  const pills = [];
+  const labels = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+  for (let step = 1; step <= 2; step++){
+    const i = (di + step) % 7;
+    const r = wk.days[i]; if (!r) continue;
+    const am = r.am.parcels ? `${r.am.parcels}p · ${r.am.drivers || "?"}d` : "—";
+    pills.push(`<span class="wk-pill">${labels[i]} AM <b>${am}</b></span>`);
+  }
+  $("wkOutlook").innerHTML = pills.join("");
+}
+
+function wkRenderDsp(planned){
+  const card = $("dspCard"), grid = $("dspGrid");
+  if (!planned || !planned.drivers){ card.hidden = true; return; }
+  card.hidden = false;
+  const dsps = (window.DSPS || []);
+  const actuals = wkReadTurnout();
+  grid.innerHTML = dsps.map(d => {
+    const p = (planned.dsp && planned.dsp[d.code]) || "";
+    const a = actuals[d.code] || "";
+    const short = p && a !== "" && Number(a) < Number(p);
+    return `<div class="dsp-row ${short ? "short" : ""}" style="display:contents">
+      <div class="dsp-name">${d.name} <small style="color:var(--ns-faint)">${d.routes.join(", ")}</small></div>
+      <div class="dsp-plan">plan ${p || "—"}</div>
+      <input type="number" min="0" inputmode="numeric" class="dsp-act" data-dsp="${d.code}" value="${a}" aria-label="${d.name} actual">
+    </div>`;
+  }).join("");
+  const totalP = dsps.reduce((n,d) => n + (Number(planned.dsp?.[d.code]) || 0), 0);
+  const totalA = dsps.reduce((n,d) => n + (Number(actuals[d.code]) || 0), 0);
+  $("dspSum").textContent = totalA ? `${totalA} of ${totalP || "—"}` : (totalP ? `${totalP} planned` : "");
+  grid.querySelectorAll(".dsp-act").forEach(inp => inp.addEventListener("input", wkSaveTurnout));
+}
+function wkTurnoutKey(){ return `dspTurnout:${$("date").value || today()}|${shift}`; }
+function wkReadTurnout(){ try { return JSON.parse(localStorage.getItem(wkTurnoutKey()) || "{}"); } catch(e){ return {}; } }
+function wkSaveTurnout(){
+  const o = {};
+  document.querySelectorAll("#dspGrid .dsp-act").forEach(i => { if (i.value !== "") o[i.dataset.dsp] = i.value; });
+  try { localStorage.setItem(wkTurnoutKey(), JSON.stringify(o)); } catch(e){}
+  const total = Object.values(o).reduce((n,v) => n + (Number(v) || 0), 0);
+  if (total && !$("ad").value){ $("ad").value = total; render(); }
+  const planned = WK.lookup($("date").value || today(), shift) || {};
+  const plannedTotal = (window.DSPS || []).reduce((n,d) => n + (Number(planned.dsp?.[d.code]) || 0), 0);
+  $("dspSum").textContent = total ? `${total} of ${plannedTotal || "—"}` : (plannedTotal ? `${plannedTotal} planned` : "");
+  // Re-paint the "short" state on each row
+  (window.DSPS || []).forEach(d => {
+    const inp = document.querySelector(`#dspGrid .dsp-act[data-dsp="${d.code}"]`);
+    if (!inp) return;
+    const p = Number(planned.dsp?.[d.code]) || 0;
+    const a = inp.value === "" ? NaN : Number(inp.value);
+    const row = inp.parentElement;
+    row.classList.toggle("short", p > 0 && !isNaN(a) && a < p);
+  });
+}
+
+function wkEditorOpen(){
+  const dateStr = $("date").value || today();
+  const key = WK.currentKeyForDate(dateStr);
+  const mondayISO = WK.isoFromDate(WK.mondayOf(new Date(dateStr + "T12:00:00")));
+  const existing = WK.get(key) || WK.blankWeek(mondayISO);
+  $("wkDlgTitle").textContent = `Weekly forecast · ${key.replace("-W"," week ")}`;
+  $("wkStart").value = existing.start;
+  wkEditorBuild(existing);
+  $("wkDlg").hidden = false;
+}
+function wkEditorBuild(data){
+  const labels = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+  $("wkBody").innerHTML = labels.map((lbl, i) => {
+    const r = data.days[i] || { am: WK.blankShift(), pm: WK.blankShift() };
+    const cell = (s, f) => `<td class="${f === "parcels" && s === "pm" ? "wk-sep" : ""}"><input type="number" min="0" inputmode="numeric" data-day="${i}" data-shift="${s}" data-field="${f}" value="${r[s][f] || ""}"></td>`;
+    return `<tr><td>${lbl}</td>
+      ${cell("am","parcels")}${cell("am","stops")}${cell("am","drivers")}
+      ${cell("pm","parcels")}${cell("pm","stops")}${cell("pm","drivers")}
+    </tr>`;
+  }).join("");
+  // DSP split sub-table (optional)
+  const dsps = (window.DSPS || []);
+  const hdr = `<th></th>` + dsps.map(d => `<th title="${d.name}">${d.code.toUpperCase()}</th>`).join("") + dsps.map(d => `<th title="${d.name}">${d.code.toUpperCase()}</th>`).join("");
+  $("wkDspTable").querySelector("thead tr:last-child").innerHTML = hdr;
+  $("wkDspBody").innerHTML = labels.map((lbl, i) => {
+    const r = data.days[i] || { am: WK.blankShift(), pm: WK.blankShift() };
+    const cell = (s, code, first) => `<td class="${first ? "wk-sep" : ""}"><input type="number" min="0" inputmode="numeric" data-day="${i}" data-shift="${s}" data-dsp="${code}" value="${(r[s].dsp && r[s].dsp[code]) || ""}"></td>`;
+    return `<tr><td>${lbl}</td>
+      ${dsps.map((d, j) => cell("am", d.code, false)).join("")}
+      ${dsps.map((d, j) => cell("pm", d.code, j === 0)).join("")}
+    </tr>`;
+  }).join("");
+  // If any DSP data is present, auto-open the details
+  const anyDsp = data.days.some(r => ["am","pm"].some(s => r[s].dsp && Object.values(r[s].dsp).some(v => v)));
+  $("wkDspWrap").open = anyDsp;
+}
+function wkEditorRead(){
+  const start = $("wkStart").value || WK.isoFromDate(WK.mondayOf(new Date()));
+  const data = WK.blankWeek(start);
+  document.querySelectorAll("#wkBody input").forEach(inp => {
+    const i = Number(inp.dataset.day), s = inp.dataset.shift, f = inp.dataset.field;
+    data.days[i][s][f] = inp.value;
+  });
+  document.querySelectorAll("#wkDspBody input").forEach(inp => {
+    const i = Number(inp.dataset.day), s = inp.dataset.shift, code = inp.dataset.dsp;
+    data.days[i][s].dsp[code] = inp.value;
+  });
+  return data;
+}
+function wkEditorClose(){ $("wkDlg").hidden = true; }
+function wkEditorSave(){
+  const data = wkEditorRead();
+  const key = WK.isoKey(WK.mondayOf(new Date(data.start + "T12:00:00")));
+  WK.set(key, data);
+  wkEditorClose();
+  wkPrefillShift();
+  wkRenderStrip();
+  render();
+  toast("Week saved");
+}
+function wkEditorClear(){
+  if (!confirm("Clear this week's forecast?")) return;
+  const key = WK.currentKeyForDate($("date").value);
+  WK.remove(key);
+  wkEditorClose(); wkRenderStrip(); wkRenderDsp(null); toast("Week cleared");
+}
+
 /* ---------- wiring ---------- */
 $("bufHint").textContent = `±${VOLUME_BUFFER} is fine`;
 $("ftdsVol").addEventListener("input", () => {
@@ -716,7 +963,14 @@ $("ftdsVol").addEventListener("input", () => {
   volLinked = v === "" || v === $("av").value;
 });
 FIELDS.forEach(f => $(f).addEventListener("input", render));
-document.querySelectorAll("[data-shift]").forEach(b => b.addEventListener("click", () => { setShift(b.dataset.shift); render(); }));
+document.querySelectorAll("[data-shift]").forEach(b => b.addEventListener("click", () => { setShift(b.dataset.shift); wkPrefillShift(); render(); }));
+$("date").addEventListener("change", () => { wkPrefillShift(); wkRenderStrip(); render(); });
+$("wkEdit").addEventListener("click", wkEditorOpen);
+$("wkDlgClose").addEventListener("click", wkEditorClose);
+$("wkDlgCancel").addEventListener("click", wkEditorClose);
+$("wkDlgSave").addEventListener("click", wkEditorSave);
+$("wkClear").addEventListener("click", wkEditorClear);
+$("wkDlg").addEventListener("click", e => { if (e.target.id === "wkDlg") wkEditorClose(); });
 document.querySelectorAll("[data-step]").forEach(b => b.addEventListener("click", () => {
   const [id, d] = b.dataset.step.split(":");
   const cur = has(val(id)) ? val(id) : 0;
@@ -755,7 +1009,7 @@ function enterApp(){
   $("whoName").style.cursor = deviceMode ? "pointer" : "";
   $("previewBanner").hidden = !preview;
   forgetDriverNames();
-  loadDraft(); showTab("shift"); render();
+  loadDraft(); wkPrefillShift(); wkRenderStrip(); showTab("shift"); render();
   trView = "home"; trLoad(); updateOpsBadge(); rpLoad();
 }
 function showLogin(){
