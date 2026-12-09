@@ -971,10 +971,6 @@ select option{background:var(--ns-surface-3);color:var(--ns-ink)}
 .rp-r-num b{display:block;font-size:24px;font-weight:600;line-height:1.1;letter-spacing:-.03em}
 .rp-r-num span{font-size:var(--ns-fs-xs);font-weight:500;color:var(--ns-muted)}
 
-.rp-districts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;padding-top:2px}
-.rp-dist{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:var(--ns-r-sm);border:1px solid var(--ns-line);background:var(--ns-bg-2);font-size:var(--ns-fs-sm)}
-.rp-dist b{font-weight:600;letter-spacing:.01em}
-.rp-dist i{font-style:normal;font-size:var(--ns-fs-xs);font-weight:700;color:var(--ns-muted)}
 .rp-pcs{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:6px;max-height:260px;padding-top:4px;overflow:auto}
 .rp-pcs span{display:flex;justify-content:space-between;padding:6px 10px;border-radius:var(--ns-r-sm);border:1px solid var(--ns-line);background:var(--ns-bg-2);font-size:var(--ns-fs-sm);font-weight:600}
 .rp-pcs i{font-style:normal;font-size:var(--ns-fs-xs);font-weight:700;color:var(--ns-muted)}
@@ -1525,10 +1521,10 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 .miss-list span{color:var(--ns-muted);font-size:var(--ns-fs-xs)}
 @media (max-width:640px){ .map-split{justify-content:space-between} }
 
-/* copy a single route, or a single driver's share of one */
-.rp-route .rp-send1{align-self:start;margin-left:auto;color:var(--ns-muted)}
-.rp-route .rp-send1:hover{color:var(--ns-ink);background:var(--ns-surface-2)}
-.rp-route .rp-send1.sent{color:var(--ns-good-text)}
+/* send route to driver via WhatsApp */
+.rp-r-actions{grid-column:1/-1;display:flex;gap:8px}
+.rp-r-actions .btn{flex:1}
+.rp-sent-btn{color:var(--ns-good-text)!important;border-color:var(--ns-good-soft)!important}
 .rp-route.rp-sent{border-color:var(--ns-good-soft)}
 .rp-route.rp-sent .rp-badge{color:var(--ns-good-text);background:var(--ns-good-soft)}
 .rp-r-name{display:flex;gap:10px;align-items:flex-start}
