@@ -2043,6 +2043,7 @@ function rpStats(parsed, cfg){
 const DAY_KEY = "routeDay";
 let day = { parcelText: "", open: {} };
 let rpParsed = null, rpS = null, rpEditing = false;
+const rpSent = new Set();          // route numbers marked as sent this session
 
 function rpCompute(){
   rpParsed = RPC && day.parcelText.trim() ? rpParseParcels(day.parcelText, RPC) : null;
@@ -2090,14 +2091,23 @@ function rpRenderList(){
   $("rpRoutes").innerHTML = RPC.routes.map(r => {
     const x = rpS ? rpS.routes.find(y => y.num === r.num) : { parcels: 0, drops: 0, postcodes: new Map() };
     const open = !!day.open[r.num];
+    const sent = rpSent.has(r.num);
     const pcs = [...x.postcodes].sort((a, b) => a[0].localeCompare(b[0], "en", { numeric: true }));
-    return `<article class="rp-route ${rpS && x.parcels ? "has" : ""} ${rpS && !x.parcels ? "zero" : ""}">
+    // Share icon on mobile (navigator.share), copy icon on desktop
+    const shareIcon = x.parcels ? `<button class="icon-btn rp-send1 ${sent ? "sent" : ""}" type="button" data-rsend="${r.num}" aria-label="Send route ${r.num} to a driver" title="Send to driver">${sent
+      ? `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6L9 17l-5-5" stroke-width="2.5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+      : `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+    }</button>` : "";
+    // District breakdown: parcels per district area
+    const dists = x.districts ? [...x.districts].sort((a, b) => a[0].localeCompare(b[0], "en", { numeric: true })) : [];
+    return `<article class="rp-route ${rpS && x.parcels ? "has" : ""} ${rpS && !x.parcels ? "zero" : ""} ${sent ? "rp-sent" : ""}" data-routenum="${r.num}">
       <div class="rp-r-name"><i class="rp-badge">${r.num}</i><div><b>${esc(r.name)}</b>
         ${pcs.length ? `<button class="rp-pcbtn" type="button" data-pc="${r.num}" aria-expanded="${open}">Postcodes<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>` : `<small>${rpS ? "No parcels" : "Waiting for forecast"}</small>`}</div>
-        ${x.parcels ? `<button class="icon-btn rp-copy1" type="button" data-rcopy="${r.num}" aria-label="Copy route ${r.num} to send to a driver" title="Copy for WhatsApp"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>` : ""}</div>
+        ${shareIcon}</div>
       <div class="rp-r-num"><b class="num">${rpS ? x.parcels : "–"}</b><span>parcels</span></div>
       <div class="rp-r-num"><b class="num">${rpS ? x.drops : "–"}</b><span>drops</span></div>
       ${x.parcels ? `<div class="rp-r-eta" data-eta="route-${r.num}"></div>` : ""}
+      ${dists.length ? `<div class="rp-districts">${dists.map(([d, n]) => `<span class="rp-dist"><b>${esc(d)}</b><i>${n}</i></span>`).join("")}</div>` : ""}
       ${open ? `<div class="rp-pcs">${pcs.map(([pc, n]) => `<span>${esc(pc)}${n > 1 ? `<i>×${n}</i>` : ""}</span>`).join("")}</div>` : ""}
     </article>`;
   }).join("");
@@ -2112,17 +2122,46 @@ $("rpProcess").addEventListener("click", () => {
   const before = day.parcelText;
   day.parcelText = t; rpCompute();
   if (!rpS){ day.parcelText = before; rpCompute(); return toast("No parcels found. Check what was pasted.", "bad"); }
-  day.open = {}; rpEditing = false; rpChanged(); MAP.refresh();
+  day.open = {}; rpSent.clear(); rpEditing = false; rpChanged(); MAP.refresh();
   toast(`${plural(rpS.totalParcels, "parcel", "parcels")} across ${plural(rpS.totalDrops, "drop", "drops")}`);
 });
 $("rpReplace").addEventListener("click", () => { rpEditing = true; $("rpParcels").value = ""; renderRoutes(); $("rpParcels").focus(); });
 $("rpCancel").addEventListener("click", () => { rpEditing = false; $("rpParcels").value = day.parcelText; renderRoutes(); });
+async function rpShareOrCopy(text, routeNum){
+  // Try the Web Share API first (mobile)
+  if (navigator.share){
+    try { await navigator.share({ text }); return true; } catch (e) {
+      if (e.name === "AbortError") return false;   // user cancelled
+    }
+  }
+  // Fall back to clipboard copy (desktop)
+  if (await copyText(text)){
+    toast(`Route ${routeNum} copied. Paste it to the driver on WhatsApp`);
+    return true;
+  }
+  toast("Couldn't copy. Your browser blocked it", "bad");
+  return false;
+}
+function rpMarkSent(num){
+  rpSent.add(num);
+  renderRoutes();
+  // Auto-scroll to the next unsent route with parcels
+  const next = RPC.routes.find(r => {
+    if (rpSent.has(r.num)) return false;
+    const x = rpS && rpS.routes.find(y => y.num === r.num);
+    return x && x.parcels > 0;
+  });
+  if (next){
+    const el = $("rpRoutes").querySelector(`[data-routenum="${next.num}"]`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+}
 $("routesView").addEventListener("click", async e => {
-  const c = e.target.closest("button[data-rcopy]");
+  const c = e.target.closest("button[data-rsend]");
   if (c){
-    const txt = MAP.routeText(Number(c.dataset.rcopy));
-    if (txt && await copyText(txt)) toast(`Route ${c.dataset.rcopy} copied. Paste it to the driver on WhatsApp`);
-    else toast("Couldn't copy. Your browser blocked it", "bad");
+    const num = Number(c.dataset.rsend);
+    const txt = MAP.routeText(num);
+    if (txt && await rpShareOrCopy(txt, num)) rpMarkSent(num);
     return;
   }
   const b = e.target.closest("button[data-pc]"); if (!b) return;
@@ -2143,14 +2182,20 @@ function rpPlanText(){
 }
 $("rpCopy").addEventListener("click", async () => {
   if (!rpS) return toast("Load the forecast first", "bad");
-  toast(await copyText(rpPlanText()) ? "Routes copied. Paste them into WhatsApp" : "Couldn't copy. Your browser blocked it");
+  const txt = rpPlanText();
+  if (navigator.share){
+    try { await navigator.share({ text: txt }); return; } catch (e) {
+      if (e.name === "AbortError") return;
+    }
+  }
+  toast(await copyText(txt) ? "Routes copied. Paste them into WhatsApp" : "Couldn't copy. Your browser blocked it");
 });
 $("rpEtaRefresh").addEventListener("click", () => {
   if (typeof MAP !== "undefined" && MAP.refreshEtas) MAP.refreshEtas();
 });
 $("rpNewDay").addEventListener("click", () => {
   if (!confirm("Start a new day? This clears today's forecast.")) return;
-  day = { parcelText: "", open: {} };
+  day = { parcelText: "", open: {} }; rpSent.clear();
   $("rpParcels").value = ""; rpEditing = false; rpCompute(); rpChanged(); MAP.refresh();
 });
 
@@ -3321,7 +3366,13 @@ const MAP = (() => {
   $("mapParts").addEventListener("click", async e => {
     const b = e.target.closest("[data-partcopy]"); if (!b || !parts) return;
     const pt = parts.find(x => x.letter === b.dataset.partcopy); if (!pt) return;
-    if (await copyText(partText(Number(pick), pt))) toast(`Driver ${pt.letter}'s round copied. Paste it to them on WhatsApp`);
+    const txt = partText(Number(pick), pt);
+    if (navigator.share){
+      try { await navigator.share({ text: txt }); return; } catch (e) {
+        if (e.name === "AbortError") return;
+      }
+    }
+    if (await copyText(txt)) toast(`Driver ${pt.letter}'s round copied. Paste it to them on WhatsApp`);
     else toast("Couldn't copy. Your browser blocked it", "bad");
   });
   new MutationObserver(() => { if (marks.length){ paint(); chips(); splitTable(); } })
