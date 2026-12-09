@@ -675,11 +675,13 @@ function saveDraft(){
   try {
     const d = { shift };
     FIELDS.forEach(f => d[f] = $(f).value);
+    d.auto = { pv: $("pv").dataset.auto || "", pd: $("pd").dataset.auto || "" };
     localStorage.setItem(draftKey(), JSON.stringify(d));
   } catch (e) {}
 }
 function clearForm(){
   FIELDS.forEach(f => $(f).value = "");
+  delete $("pv").dataset.auto; delete $("pd").dataset.auto;
   const auto = autoShiftDate();
   $("date").value = auto.date;
   volLinked = true;
@@ -702,6 +704,7 @@ function loadDraft(){
     const d = JSON.parse(localStorage.getItem(draftKey()) || "null");
     if (!d) return;
     FIELDS.forEach(f => { if (typeof d[f] === "string") $(f).value = d[f]; });
+    ["pv","pd"].forEach(id => { const a = d.auto && d.auto[id]; if (a && $(id).value === a) $(id).dataset.auto = a; });
     if (!$("date").value) $("date").value = autoShiftDate().date;
     volLinked = !$("ftdsVol").value || $("ftdsVol").value === $("av").value;
     if (d.shift) setShift(d.shift);
@@ -841,11 +844,18 @@ const WK = (function(){
 })();
 
 function wkPrefillShift(){
-  const dateStr = $("date").value || today();
-  const data = WK.lookup(dateStr, shift);
-  if (!data) return;
-  if (!$("pv").value && data.parcels) $("pv").value = data.parcels;
-  if (!$("pd").value && data.drivers) $("pd").value = data.drivers;
+  // Fill Planned volume/drivers from the week forecast. A box is overwritten
+  // only if it is empty or still holds a value this function put there, so
+  // anything typed by hand is never touched.
+  const data = WK.lookup($("date").value || today(), shift);
+  const put = (id, v) => {
+    const el = $(id), cur = el.value;
+    if (cur !== "" && cur !== el.dataset.auto) return;
+    if (v){ el.value = v; el.dataset.auto = String(v); }
+    else if (cur !== "" && cur === el.dataset.auto){ el.value = ""; delete el.dataset.auto; }
+  };
+  put("pv", data && data.parcels);
+  put("pd", data && data.drivers);
 }
 
 function wkRenderCard(){
@@ -1009,6 +1019,7 @@ $("ftdsVol").addEventListener("input", () => {
   volLinked = v === "" || v === $("av").value;
 });
 FIELDS.forEach(f => $(f).addEventListener("input", render));
+["pv","pd"].forEach(id => $(id).addEventListener("input", () => { delete $(id).dataset.auto; }));
 document.querySelectorAll("[data-shift]").forEach(b => b.addEventListener("click", () => { setShift(b.dataset.shift); wkPrefillShift(); render(); }));
 $("date").addEventListener("change", () => { wkSyncForDate($("date").value); render(); });
 $("wkCardEdit").addEventListener("click", wkEditorOpen);
