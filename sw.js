@@ -12,7 +12,7 @@
    - Anything else (Firebase sign in and database calls) is left alone.
 
    When you change the list below, bump VERSION so phones pick it up. */
-const VERSION = "v6";
+const VERSION = "v7";
 const CACHE = "shift-report-" + VERSION;
 const APP_SHELL = [
   "./",
@@ -20,6 +20,7 @@ const APP_SHELL = [
   "nightshift.css",
   "training-content.js",
   "routes-config.js",
+  "dsp-config.js",
   "manifest.webmanifest",
   "icons/icon.svg",
   "icons/icon-192.png",
