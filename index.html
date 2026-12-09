@@ -792,31 +792,35 @@ const WK = (function(){
   }
   // cloud (Firestore)
   async function fetchCloud(weekKey){
-    if (!fb || !fb.fs || !user || user.uid === "preview") return null;
+    if (!fb || !fb.fs || !user || user.uid === "preview") { console.info("[forecast] fetchCloud skipped: no firebase/user"); return null; }
     try {
+      console.info("[forecast] fetchCloud", weekKey, "as uid", user.uid);
       const snap = await fb.fs.getDoc(fb.fs.doc(fb.db, "forecasts", weekKey));
-      if (!snap.exists()) return null;
+      if (!snap.exists()) { console.info("[forecast] fetchCloud: no document for", weekKey); return null; }
       const data = snap.data();
+      console.info("[forecast] fetchCloud OK:", weekKey, "updatedBy", data.updatedBy);
       if (data && Array.isArray(data.days)) setLocal(weekKey, { start: data.start || "", days: data.days });
       return data;
-    } catch (e) { return null; }
+    } catch (e) { console.error("[forecast] fetchCloud FAILED:", e && (e.code || e.message || e)); return null; }
   }
   async function saveCloud(weekKey, data){
-    if (!fb || !fb.fs || !user || user.uid === "preview") return false;
+    if (!fb || !fb.fs || !user || user.uid === "preview") { console.info("[forecast] saveCloud skipped: no firebase/user"); return false; }
     try {
+      console.info("[forecast] saveCloud", weekKey, "as uid", user.uid);
       await fb.fs.setDoc(fb.fs.doc(fb.db, "forecasts", weekKey), {
         start: data.start, days: data.days,
         updatedAt: fb.fs.serverTimestamp ? fb.fs.serverTimestamp() : new Date().toISOString(),
         updatedBy: user.uid
       });
       setLocal(weekKey, data);
+      console.info("[forecast] saveCloud OK:", weekKey);
       return true;
-    } catch (e) { return false; }
+    } catch (e) { console.error("[forecast] saveCloud FAILED:", e && (e.code || e.message || e)); return false; }
   }
   async function removeCloud(weekKey){
     if (!fb || !fb.fs || !user || user.uid === "preview") return false;
     try { await fb.fs.deleteDoc(fb.fs.doc(fb.db, "forecasts", weekKey)); removeLocal(weekKey); return true; }
-    catch (e) { return false; }
+    catch (e) { console.error("[forecast] removeCloud FAILED:", e && (e.code || e.message || e)); return false; }
   }
   return { KEY, DAYS, isoKey, mondayOf, isoFromDate, blankShift, blankWeek,
            readAll, get, setLocal, removeLocal,
