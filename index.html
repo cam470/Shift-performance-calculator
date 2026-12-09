@@ -3021,7 +3021,8 @@ const MAP = (() => {
           <div class="part-t"><b>${plural(pt.parcels, "parcel", "parcels")} · ${pt.dropCount} ${pt.dropCount === 1 ? "drop" : "drops"}</b>
           <span>${esc(describe(pt))}</span>
           <span class="part-eta" data-eta="part-${pt.letter}"></span></div>
-          <button class="btn secondary sm part-copy" type="button" data-partcopy="${pt.letter}">Send</button>
+          <button class="btn secondary sm part-copy" type="button" data-partwa="${pt.letter}">Send</button>
+          <button class="btn secondary sm part-copy" type="button" data-partcopy="${pt.letter}">Copy</button>
         </div>`).join("") + `</div>` +
       (parts.moved ? `<p class="part-note">${plural(parts.moved, "stop has", "stops have")} been moved by hand.</p>`
        : parts.whole ? `<p class="part-note">Each driver gets whole postcode districts.</p>`
@@ -3340,9 +3341,16 @@ const MAP = (() => {
   });
   $("mapNote").addEventListener("click", e => { if (e.target.id === "mapMissBtn") showUnplaced(); });
   $("mapParts").addEventListener("click", async e => {
+    const wa = e.target.closest("[data-partwa]");
+    if (wa && parts){
+      const pt = parts.find(x => x.letter === wa.dataset.partwa);
+      if (pt) rpSendWhatsApp(partText(Number(pick), pt));
+      return;
+    }
     const b = e.target.closest("[data-partcopy]"); if (!b || !parts) return;
     const pt = parts.find(x => x.letter === b.dataset.partcopy); if (!pt) return;
-    rpSendWhatsApp(partText(Number(pick), pt));
+    if (await copyText(partText(Number(pick), pt))) toast(`Driver ${pt.letter}'s round copied`);
+    else toast("Couldn't copy. Your browser blocked it", "bad");
   });
   new MutationObserver(() => { if (marks.length){ paint(); chips(); splitTable(); } })
     .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
