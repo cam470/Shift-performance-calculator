@@ -416,6 +416,18 @@
           <tbody id="wkBody"></tbody>
         </table>
       </div>
+      <details class="wk-details" id="wkDspWrap">
+        <summary>DSP driver split <small>(optional, shown on the shift tab for reference)</small></summary>
+        <div class="wk-table-wrap" style="margin-top:8px">
+          <table class="wk-table" id="wkDspTable">
+            <thead>
+              <tr><th>Day</th><th colspan="3" class="wk-am">AM</th><th colspan="3" class="wk-pm">PM</th></tr>
+              <tr><th></th></tr>
+            </thead>
+            <tbody id="wkDspBody"></tbody>
+          </table>
+        </div>
+      </details>
     </div>
     <footer class="wk-dlg-foot">
       <button class="btn secondary" id="wkDlgCancel" type="button">Cancel</button>
@@ -771,7 +783,7 @@ const WK = (function(){
     t.setDate(t.getDate() - day); t.setHours(0,0,0,0); return t;
   }
   function isoFromDate(d){ return new Date(d - d.getTimezoneOffset()*60000).toISOString().slice(0,10); }
-  function blankShift(){ return { parcels:"", stops:"", drivers:"" }; }
+  function blankShift(){ return { parcels:"", stops:"", drivers:"", dsp:{ein:"", ind:"", h2o:""} }; }
   function blankWeek(start){
     return { start, days: DAYS.map(() => ({ am: blankShift(), pm: blankShift() })) };
   }
@@ -860,6 +872,13 @@ function wkRenderCard(){
     return d.getDate();
   };
   let totAmP = 0, totPmP = 0, totAmD = 0, totPmD = 0;
+  const dsps = (window.DSPS || []);
+  const dspLine = (sh) => {
+    if (!sh.dsp) return "";
+    const parts = dsps.map(d => sh.dsp[d.code]).filter(v => v !== "" && v != null);
+    if (!parts.length) return "";
+    return `<div class="wk-dsp-line">${parts.join(" · ")}</div>`;
+  };
   const rows = labels.map((lbl, i) => {
     const r = wk.days[i] || { am: WK.blankShift(), pm: WK.blankShift() };
     totAmP += Number(r.am.parcels) || 0; totPmP += Number(r.pm.parcels) || 0;
@@ -868,9 +887,9 @@ function wkRenderCard(){
     return `<tr class="${today ? "is-today" : ""}">
       <td class="wk-day">${lbl}<span class="wk-sub"> ${dayNum(i)}</span></td>
       <td>${fmt(r.am.parcels)}</td>
-      <td>${fmt(r.am.drivers)}</td>
+      <td class="wk-drv">${fmt(r.am.drivers)}${dspLine(r.am)}</td>
       <td class="wk-sep">${fmt(r.pm.parcels)}</td>
-      <td>${fmt(r.pm.drivers)}</td>
+      <td class="wk-drv">${fmt(r.pm.drivers)}${dspLine(r.pm)}</td>
     </tr>`;
   }).join("");
   body.innerHTML = `<table class="wk-sub-table">
@@ -884,6 +903,7 @@ function wkRenderCard(){
     <span>Week total<b>${fmt(totAmP + totPmP)} parcels</b></span>
     <span>AM<b>${fmt(totAmP)} · ${totAmD} drv</b></span>
     <span>PM<b>${fmt(totPmP)} · ${totPmD} drv</b></span>
+    <span class="wk-dsp-legend">Driver split: ${dsps.map(d => d.code.toUpperCase()).join(" · ")}</span>
   </div>`;
 }
 // Legacy name kept so the rest of the code can keep calling it.
@@ -909,6 +929,21 @@ function wkEditorBuild(data){
       ${cell("pm","parcels")}${cell("pm","stops")}${cell("pm","drivers")}
     </tr>`;
   }).join("");
+  // DSP split sub-table
+  const dsps = (window.DSPS || []);
+  const hdr = `<th></th>` + dsps.map(d => `<th title="${d.name}">${d.code.toUpperCase()}</th>`).join("") + dsps.map(d => `<th title="${d.name}">${d.code.toUpperCase()}</th>`).join("");
+  $("wkDspTable").querySelector("thead tr:last-child").innerHTML = hdr;
+  $("wkDspBody").innerHTML = labels.map((lbl, i) => {
+    const r = data.days[i] || { am: WK.blankShift(), pm: WK.blankShift() };
+    const cell = (s, code, first) => `<td class="${first ? "wk-sep" : ""}"><input type="number" min="0" inputmode="numeric" data-day="${i}" data-shift="${s}" data-dsp="${code}" value="${(r[s].dsp && r[s].dsp[code]) || ""}"></td>`;
+    return `<tr><td>${lbl}</td>
+      ${dsps.map(d => cell("am", d.code, false)).join("")}
+      ${dsps.map((d, j) => cell("pm", d.code, j === 0)).join("")}
+    </tr>`;
+  }).join("");
+  // Auto-open the details if any DSP data is present
+  const anyDsp = data.days.some(r => ["am","pm"].some(s => r[s].dsp && Object.values(r[s].dsp).some(v => v)));
+  $("wkDspWrap").open = anyDsp;
 }
 function wkEditorRead(){
   const start = $("wkStart").value || WK.isoFromDate(WK.mondayOf(new Date()));
@@ -916,6 +951,10 @@ function wkEditorRead(){
   document.querySelectorAll("#wkBody input").forEach(inp => {
     const i = Number(inp.dataset.day), s = inp.dataset.shift, f = inp.dataset.field;
     data.days[i][s][f] = inp.value;
+  });
+  document.querySelectorAll("#wkDspBody input").forEach(inp => {
+    const i = Number(inp.dataset.day), s = inp.dataset.shift, code = inp.dataset.dsp;
+    data.days[i][s].dsp[code] = inp.value;
   });
   return data;
 }

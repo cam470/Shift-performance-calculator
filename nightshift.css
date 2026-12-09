@@ -1661,3 +1661,9 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
   .wk-card .wk-sub-table td{padding:8px 6px;font-size:14px}
   .wk-card .wk-sub-table td.wk-day{padding-left:8px}
 }
+.wk-card .wk-sub-table td.wk-drv{line-height:1.1}
+.wk-card .wk-dsp-line{color:var(--ns-muted);font-size:11px;letter-spacing:.04em;margin-top:2px;font-variant-numeric:tabular-nums}
+.wk-card .wk-dsp-legend{color:var(--ns-faint);font-size:11px;letter-spacing:.04em;margin-left:auto}
+@media (max-width:620px){
+  .wk-card .wk-dsp-line{font-size:10px}
+}
