@@ -3366,7 +3366,8 @@ async function boot(){
     return;
   }
   $("loginView").hidden = false;
-  try { ({ firebaseConfig } = await import("./firebase-config.js")); } catch (e) { firebaseConfig = {}; }
+  // Preview folder has no firebase-config.js of its own — load the one at the site root
+  try { ({ firebaseConfig } = await import("../firebase-config.js")); } catch (e) { firebaseConfig = {}; }
   configured = !!firebaseConfig.apiKey && !String(firebaseConfig.apiKey).startsWith("PASTE");
   if (!configured){
     $("setupMsg").hidden = false; $("previewBtn").hidden = false;
