@@ -480,6 +480,9 @@ let configured = false;
 /* ---------- helpers ---------- */
 const $ = id => document.getElementById(id);
 const FIELDS = ["date","pv","av","pd","ad","ftdsVol","rej","red","varReason","keyRisk"];
+// live sync state (see "live sync" below)
+let syncCtx = null, syncShiftId = null, syncTimer = null, opsDirty = false, rtTimer = null;
+const syncDirty = new Set(), rtDirty = new Set();
 const has = x => Number.isFinite(x);
 const val = id => { const v = $(id).value; if (v === "") return NaN; const x = Number(v); return has(x) && x >= 0 ? x : NaN; };
 const fmtInt = x => has(x) ? Math.round(x).toLocaleString("en-GB") : "–";
@@ -678,6 +681,21 @@ function saveDraft(){
     d.auto = { pv: $("pv").dataset.auto || "", pd: $("pd").dataset.auto || "" };
     localStorage.setItem(draftKey(), JSON.stringify(d));
   } catch (e) {}
+  fieldsCacheSave();
+}
+// One copy of the boxes per shift, so switching date or AM/PM brings back what
+// belongs to that shift (and the shared copy can then replace it).
+const fieldsKey = () => "shiftFields:" + (user ? user.uid : "none");
+function fieldsCacheAll(){ try { return JSON.parse(localStorage.getItem(fieldsKey()) || "{}"); } catch (e) { return {}; } }
+function fieldsCacheSave(){
+  if (!user || !syncCtx) return;
+  try {
+    const a = fieldsCacheAll(), f = {};
+    FIELDS.forEach(k => { if (k !== "date") f[k] = $(k).value; });
+    a[syncCtx] = { f, auto: { pv: $("pv").dataset.auto || "", pd: $("pd").dataset.auto || "" } };
+    Object.keys(a).sort().reverse().slice(12).forEach(k => delete a[k]);
+    localStorage.setItem(fieldsKey(), JSON.stringify(a));
+  } catch (e) {}
 }
 function clearForm(){
   FIELDS.forEach(f => $(f).value = "");
@@ -715,7 +733,13 @@ function loadDraft(){
 function resetShift(){
   if (!confirm("Clear this shift and start the next one?")) return;
   try { localStorage.removeItem(draftKey()); } catch (e) {}
-  clearForm(); wkPrefillShift(); wkRenderStrip(); render();
+  const sameShift = syncCtx && syncCtx === (autoShiftDate().date + "|" + autoShiftDate().shift);
+  clearForm();
+  if (sameShift){                      // same shift again: clear the shared boxes too
+    FIELDS.forEach(k => { if (k !== "date") syncDirty.add(k); });
+    syncShiftQueue();
+  } else shiftContextChanged();
+  wkPrefillShift(); wkRenderStrip(); render();
   toast("Ready for the next shift");
 }
 
@@ -843,14 +867,171 @@ const WK = (function(){
            fetchCloud, saveCloud, removeCloud };
 })();
 
-function wkPrefillShift(){
+/* ---------- live sync ----------
+   Shift inputs, live ops and routes are shared by everyone signed in, in
+   Firestore under `shared/*`. Every change is sent a moment after it is made
+   and every other open device updates on its own. Whoever saves last wins, but
+   only the boxes that were actually changed are sent, so two people editing
+   different boxes don't overwrite each other. */
+const SYNC = (function(){
+  const subs = {};
+  let warned = false;
+  const live = () => !!(fb && fb.fs && fb.fs.onSnapshot && user && user.uid !== "preview" && user.uid !== "device");
+  function denied(e, id){
+    console.error("[sync]", id, e && (e.code || e.message || e));
+    if (!warned && e && e.code === "permission-denied"){ warned = true; toast("Live sync is blocked. Firestore rules need the shared collection.", "bad"); }
+  }
+  function watch(slot, col, id, onData){
+    if (!live()) return;
+    if (subs[slot] && subs[slot].id === col + "/" + id) return;
+    stop(slot);
+    let first = true;
+    const un = fb.fs.onSnapshot(fb.fs.doc(fb.db, col, id), snap => {
+      if (snap.metadata.hasPendingWrites) return;                 // our own write coming back
+      if (!snap.exists() && snap.metadata.fromCache) return;      // not heard from the server yet
+      const f = first; first = false;
+      try { onData(snap.exists() ? snap.data() : null, f); } catch (e) { console.error("[sync] apply", id, e); }
+    }, e => denied(e, id));
+    subs[slot] = { id: col + "/" + id, un };
+  }
+  function stop(slot){ if (subs[slot]){ try { subs[slot].un(); } catch (e) {} delete subs[slot]; } }
+  function stopAll(){ Object.keys(subs).forEach(stop); }
+  // Replaces just the named top-level fields (or dotted paths) of a shared doc.
+  async function write(id, data, fields){
+    if (!live() || !fields.length) return false;
+    try {
+      const clean = JSON.parse(JSON.stringify(data));
+      clean.updatedAt = fb.fs.serverTimestamp(); clean.updatedBy = user.uid;
+      await fb.fs.setDoc(fb.fs.doc(fb.db, "shared", id), clean, { mergeFields: [...fields, "updatedAt", "updatedBy"] });
+      return true;
+    } catch (e) { denied(e, id); return false; }
+  }
+  return { live, watch, stop, stopAll, write };
+})();
+
+/* --- shift inputs + live ops: one shared record per date and AM/PM --- */
+const ctxOf = () => ($("date").value || today()) + "|" + shift;
+function syncShiftQueue(field){
+  if (field) syncDirty.add(field);
+  clearTimeout(syncTimer); syncTimer = setTimeout(syncShiftFlush, 500);
+}
+function syncShiftFlush(){
+  clearTimeout(syncTimer);
+  const id = syncShiftId;
+  if (!id || (!syncDirty.size && !opsDirty)) return;
+  const data = {}, fields = [];
+  if (syncDirty.size){ data.f = {}; syncDirty.forEach(k => { data.f[k] = $(k).value; fields.push("f." + k); }); }
+  if (opsDirty){ data.ops = { checks: ops.checks, ended: ops.ended, rec: ops.rec, issues: ops.issues }; fields.push("ops"); }
+  syncDirty.clear(); opsDirty = false;
+  SYNC.write(id, data, fields);
+}
+function syncOpsChanged(){
+  if (!SYNC.live() || !syncShiftId || ops.key !== syncCtx) return;
+  opsDirty = true; syncShiftQueue();
+}
+// Called when the date or AM/PM changes (and once at sign in).
+function syncShiftContext(initial){
+  const ctx = ctxOf();
+  if (!initial && ctx === syncCtx) return;
+  const live = SYNC.live();
+  if (!initial){ syncShiftFlush(); fieldsCacheSave(); }
+  syncCtx = ctx;
+  if (!live){ syncShiftId = null; return; }
+  if (!initial){
+    // show this shift's own boxes: the saved copy from this device, else empty
+    const c = fieldsCacheAll()[ctx];
+    FIELDS.forEach(k => { if (k !== "date") $(k).value = (c && c.f && typeof c.f[k] === "string") ? c.f[k] : ""; });
+    ["pv","pd"].forEach(k => { delete $(k).dataset.auto; const a = c && c.auto && c.auto[k]; if (a && $(k).value === a) $(k).dataset.auto = a; });
+    volLinked = !$("ftdsVol").value || $("ftdsVol").value === $("av").value;
+  }
+  syncShiftId = "shift_" + ctx.replace("|", "_");
+  SYNC.watch("shift", "shared", syncShiftId, syncShiftApply);
+}
+function shiftContextChanged(){
+  syncShiftContext();
+  wkSyncForDate($("date").value || today(), !SYNC.live());
+}
+function syncShiftApply(data, first){
+  const f = (data && data.f) || {};
+  let changed = false;
+  FIELDS.forEach(k => {
+    if (k === "date") return;
+    const el = $(k), rv = f[k];
+    if (typeof rv === "string"){
+      if (syncDirty.has(k) || document.activeElement === el || el.value === rv) return;
+      el.value = rv; changed = true;
+      if (k === "pv" || k === "pd") delete el.dataset.auto;
+    } else if (first && el.value !== "" && el.value !== el.dataset.auto){
+      syncDirty.add(k);                       // a box only this device has: share it
+    }
+  });
+  opsLoad();
+  if (data && data.ops){ if (!opsDirty) syncOpsApply(data.ops); }
+  else if (first && (ops.issues.length || Object.keys(ops.checks).length || Object.keys(ops.ended).length || Object.keys(ops.rec).length)) opsDirty = true;
+  if (syncDirty.size || opsDirty) syncShiftQueue();
+  if (changed){
+    volLinked = !$("ftdsVol").value || $("ftdsVol").value === $("av").value;
+    wkPrefillShift(); render();
+  }
+}
+function syncOpsApply(r){
+  const next = { checks: r.checks || {}, ended: r.ended || {}, rec: r.rec || {}, issues: Array.isArray(r.issues) ? r.issues : [] };
+  const a = opsAll(), cur = a[ctxOf()] || {};
+  const pack = o => JSON.stringify([o.checks || {}, o.ended || {}, o.rec || {}, o.issues || []]);
+  if (pack(cur) === pack(next)) return;
+  a[ctxOf()] = Object.assign({}, next, { key: ctxOf() });
+  try { localStorage.setItem(opsStoreKey(), JSON.stringify(a)); } catch (e) {}
+  opsLoad();
+  if (tab === "ops") renderOps(); else updateOpsBadge();
+}
+
+/* --- routes: today's forecast, splits, moved stops and what's been sent --- */
+function rtQueue(...keys){ keys.forEach(k => rtDirty.add(k)); clearTimeout(rtTimer); rtTimer = setTimeout(rtFlush, 400); }
+function rtFlush(){
+  clearTimeout(rtTimer);
+  if (!rtDirty.size) return;
+  const sh = MAP.shared(), data = {}, fields = [...rtDirty];
+  fields.forEach(k => { data[k] = k === "parcelText" ? day.parcelText : k === "sent" ? [...rpSent] : sh[k]; });
+  rtDirty.clear();
+  SYNC.write("routes", data, fields);
+}
+function rtApply(data, first){
+  const local = { parcelText: day.parcelText, sent: [...rpSent], splits: MAP.shared().splits, moves: MAP.shared().moves };
+  const empty = v => v == null || v === "" || (typeof v === "object" && !Object.keys(v).length);
+  let redraw = false, textChanged = false;
+  if (typeof (data && data.parcelText) === "string"){
+    if (!rtDirty.has("parcelText") && data.parcelText !== day.parcelText){
+      day.parcelText = data.parcelText; rpSaveDay(); rpCompute();
+      if (!rpEditing) $("rpParcels").value = day.parcelText;
+      redraw = textChanged = true;
+    }
+  } else if (first && !empty(local.parcelText)) rtDirty.add("parcelText");
+  if (Array.isArray(data && data.sent)){
+    const a = data.sent.map(Number).sort((x, y) => x - y).join(), b = local.sent.sort((x, y) => x - y).join();
+    if (!rtDirty.has("sent") && a !== b){ rpSent.clear(); data.sent.forEach(n => rpSent.add(Number(n))); redraw = true; }
+  } else if (first && local.sent.length) rtDirty.add("sent");
+  ["splits", "moves"].forEach(k => { if (!(data && data[k] && typeof data[k] === "object") && first && !empty(local[k])) rtDirty.add(k); });
+  const sp = data && data.splits && !rtDirty.has("splits") ? data.splits : null;
+  const mv = data && data.moves && !rtDirty.has("moves") ? data.moves : null;
+  if ((sp || mv) && MAP.applyShared(sp, mv)) redraw = true;
+  if (rtDirty.size) rtQueue();
+  if (redraw) renderRoutes();
+  if (textChanged) MAP.refresh();
+}
+function syncRoutesStart(){ SYNC.watch("routes", "shared", "routes", rtApply); }
+function syncReset(){ SYNC.stopAll(); syncCtx = null; syncShiftId = null; syncDirty.clear(); rtDirty.clear(); opsDirty = false; }
+document.addEventListener("visibilitychange", () => { if (document.hidden){ syncShiftFlush(); rtFlush(); } });
+
+function wkPrefillShift(force){
   // Fill Planned volume/drivers from the week forecast. A box is overwritten
   // only if it is empty or still holds a value this function put there, so
-  // anything typed by hand is never touched.
+  // anything typed by hand is never touched. `force` is used when the date or
+  // AM/PM changes and nothing else keeps a per-shift copy: a number left over
+  // from the last shift must not block the new shift's forecast.
   const data = WK.lookup($("date").value || today(), shift);
   const put = (id, v) => {
     const el = $(id), cur = el.value;
-    if (cur !== "" && cur !== el.dataset.auto) return;
+    if (!force && cur !== "" && cur !== el.dataset.auto) return;
     if (v){ el.value = v; el.dataset.auto = String(v); }
     else if (cur !== "" && cur === el.dataset.auto){ el.value = ""; delete el.dataset.auto; }
   };
@@ -994,14 +1175,23 @@ async function wkEditorClear(){
   wkEditorClose(); wkRenderStrip(); toast("Week cleared");
 }
 
-/* Fetch the week for the given date from Firestore (if signed in),
-   then refresh the strip and prefill. Local cache answers immediately;
-   the cloud answer, when it arrives, overrides if different. */
-async function wkSyncForDate(dateStr){
+/* Show the week for the given date and keep it live. The local cache answers
+   straight away; a Firestore listener then pushes every change an admin
+   makes, so nobody has to re-pick the date to see a new forecast. */
+const wkSeen = new Set();
+async function wkSyncForDate(dateStr, force){
   const key = WK.currentKeyForDate(dateStr);
   wkRenderStrip();
-  wkPrefillShift();
+  wkPrefillShift(force);
   if (!fb || !fb.fs || !user || user.uid === "preview") return;
+  if (SYNC.live()){
+    SYNC.watch("forecast", "forecasts", key, data => {
+      if (data && Array.isArray(data.days)){ wkSeen.add(key); WK.setLocal(key, { start: data.start || "", days: data.days }); }
+      else if (!data && wkSeen.has(key)){ wkSeen.delete(key); WK.removeLocal(key); }
+      wkRenderStrip(); wkPrefillShift(); render();
+    });
+    return;
+  }
   const cloud = await WK.fetchCloud(key);
   if (cloud){ wkRenderStrip(); wkPrefillShift(); render(); }
 }
@@ -1019,9 +1209,10 @@ $("ftdsVol").addEventListener("input", () => {
   volLinked = v === "" || v === $("av").value;
 });
 FIELDS.forEach(f => $(f).addEventListener("input", render));
+FIELDS.forEach(f => { if (f !== "date") $(f).addEventListener("input", () => syncShiftQueue(f)); });
 ["pv","pd"].forEach(id => $(id).addEventListener("input", () => { delete $(id).dataset.auto; }));
-document.querySelectorAll("[data-shift]").forEach(b => b.addEventListener("click", () => { setShift(b.dataset.shift); wkPrefillShift(); render(); }));
-$("date").addEventListener("change", () => { wkSyncForDate($("date").value); render(); });
+document.querySelectorAll("[data-shift]").forEach(b => b.addEventListener("click", () => { setShift(b.dataset.shift); shiftContextChanged(); render(); }));
+$("date").addEventListener("change", () => { shiftContextChanged(); render(); });
 $("wkCardEdit").addEventListener("click", wkEditorOpen);
 $("wkDlgClose").addEventListener("click", wkEditorClose);
 $("wkDlgCancel").addEventListener("click", wkEditorClose);
@@ -1066,8 +1257,8 @@ function enterApp(){
   $("whoName").style.cursor = deviceMode ? "pointer" : "";
   $("previewBanner").hidden = !preview;
   forgetDriverNames();
-  loadDraft(); wkApplyRole(); wkSyncForDate($("date").value || today()); showTab("shift"); render();
-  trView = "home"; trLoad(); updateOpsBadge(); rpLoad();
+  syncReset(); loadDraft(); wkApplyRole(); syncShiftContext(true); wkSyncForDate($("date").value || today()); showTab("shift"); render();
+  trView = "home"; trLoad(); updateOpsBadge(); rpLoad(); syncRoutesStart();
 }
 function showLogin(){
   $("appView").hidden = true; $("loginView").hidden = false;
@@ -1795,6 +1986,7 @@ function opsSave(){
   const a = opsAll(); a[ops.key] = ops;
   Object.keys(a).sort().reverse().slice(10).forEach(k => delete a[k]);   // keep the last 10 shifts
   try { localStorage.setItem(opsStoreKey(), JSON.stringify(a)); } catch (e) {}
+  syncOpsChanged();
 }
 const shiftOver = () => LIVE.active.length > 0 && LIVE.active.every(a => ops.ended[a.id]);
 // The delivery deadline for this shift's wave, as a time today (or null)
@@ -2114,7 +2306,7 @@ $("rpProcess").addEventListener("click", () => {
   const before = day.parcelText;
   day.parcelText = t; rpCompute();
   if (!rpS){ day.parcelText = before; rpCompute(); return toast("No parcels found. Check what was pasted.", "bad"); }
-  day.open = {}; rpSent.clear(); rpEditing = false; rpChanged(); MAP.refresh();
+  day.open = {}; rpSent.clear(); rpEditing = false; rpChanged(); MAP.refresh(); rtQueue("parcelText", "sent");
   toast(`${plural(rpS.totalParcels, "parcel", "parcels")} across ${plural(rpS.totalDrops, "drop", "drops")}`);
 });
 $("rpReplace").addEventListener("click", () => { rpEditing = true; $("rpParcels").value = ""; renderRoutes(); $("rpParcels").focus(); });
@@ -2125,7 +2317,7 @@ function rpSendWhatsApp(text){
   return true;
 }
 function rpMarkSent(num){
-  rpSent.add(num);
+  rpSent.add(num); rtQueue("sent");
   renderRoutes();
   // Auto-scroll to the next unsent route with parcels
   const next = RPC.routes.find(r => {
@@ -2172,7 +2364,7 @@ $("rpEtaRefresh").addEventListener("click", () => {
 $("rpNewDay").addEventListener("click", () => {
   if (!confirm("Start a new day? This clears today's forecast.")) return;
   day = { parcelText: "", open: {} }; rpSent.clear();
-  $("rpParcels").value = ""; rpEditing = false; rpCompute(); rpChanged(); MAP.refresh();
+  $("rpParcels").value = ""; rpEditing = false; rpCompute(); rpChanged(); MAP.refresh(); rtQueue("parcelText", "sent");
 });
 
 /* ---------- display card to screenshot for the group ---------- */
@@ -2444,9 +2636,9 @@ const MAP = (() => {
     return g;
   }
   function readSplits(){ try { return JSON.parse(localStorage.getItem(SPLIT_KEY) || "{}"); } catch (e) { return {}; } }
-  function writeSplits(){ try { localStorage.setItem(SPLIT_KEY, JSON.stringify(splits)); } catch (e) {} }
+  function writeSplits(){ try { localStorage.setItem(SPLIT_KEY, JSON.stringify(splits)); } catch (e) {} rtQueue("splits"); }
   function readMoves(){ try { return JSON.parse(localStorage.getItem(MOVE_KEY) || "{}"); } catch (e) { return {}; } }
-  function writeMoves(){ try { localStorage.setItem(MOVE_KEY, JSON.stringify(moves)); } catch (e) {} }
+  function writeMoves(){ try { localStorage.setItem(MOVE_KEY, JSON.stringify(moves)); } catch (e) {} rtQueue("moves"); }
 
   /* ---------- Leaflet, loaded from this site the first time it's needed ---------- */
   function loadLeaflet(){
@@ -3367,6 +3559,16 @@ const MAP = (() => {
       if (map) setTimeout(() => map.invalidateSize(), 60);
     },
     refresh(){ if (!$("mapWrap").hidden) build(); },
+    // the split / moved-stop state, shared between accounts
+    shared(){ return { splits, moves }; },
+    applyShared(sp, mv){
+      const ns = sp || splits, nm = mv || moves;
+      if (JSON.stringify(ns) === JSON.stringify(splits) && JSON.stringify(nm) === JSON.stringify(moves)) return false;
+      splits = ns; moves = nm; undoStack = []; picked = []; nearby = [];
+      try { localStorage.setItem(SPLIT_KEY, JSON.stringify(splits)); localStorage.setItem(MOVE_KEY, JSON.stringify(moves)); } catch (e) {}
+      if (!$("mapWrap").hidden && marks.length) reflow();
+      return true;
+    },
     renderRouteEtas(){ renderRouteEtas(); },
     refreshEtas(){ refreshEtas(); },
     // one route's message, with the split spelled out if it has one
@@ -3467,7 +3669,7 @@ async function boot(){
         if (pr.error){ loginNote = pr.error; await a.signOut(fb.auth); return; }
         user = u; profile = pr; enterApp();
       }
-      else { user = null; profile = null; if (!preview) showLogin(); }
+      else { syncReset(); user = null; profile = null; if (!preview) showLogin(); }
     });
   } catch (err) {
     loginMsg("Couldn't reach Firebase. Check your connection and the config in this file.", "bad");
