@@ -97,12 +97,13 @@
   </aside>
 
   <div class="main">
+    <div class="update-bar" id="updateBar" hidden><span>A new version of Shift Report is ready.</span><button class="btn sm" id="updateBtn" type="button">Refresh now</button></div>
     <div class="preview-bar" id="previewBanner" hidden>Preview mode. Nothing is kept when you close the page.</div>
     <header class="pagehead">
       <div class="pagehead-inner">
-        <div><h1 id="pageTitle">PM shift</h1><p id="pageSub"></p></div>
+        <div><h1 id="pageTitle">PM shift</h1><p id="pageSub"></p><p class="sync-stat" id="syncStat" hidden><i></i><span></span></p></div>
         <div class="actionbar" id="actionbar">
-          <span class="draft">Kept on this device only</span>
+          
           <button class="btn secondary" id="reset" type="button">Reset for next shift</button>
         </div>
       </div>
@@ -668,6 +669,7 @@ function showTab(t){
   if (t === "ops") renderOps();
   if (t === "routes"){ renderRoutes(); MAP.sync(); }
   if (t === "account") renderAccount();
+  syncStatusRender();
   window.scrollTo(0, 0);
 }
 
@@ -875,10 +877,12 @@ const WK = (function(){
    different boxes don't overwrite each other. */
 const SYNC = (function(){
   const subs = {};
-  let warned = false;
+  const meta = {};                 // slot -> { at, by, ok, cache }
+  let warned = false, blocked = false;
   const live = () => !!(fb && fb.fs && fb.fs.onSnapshot && user && user.uid !== "preview" && user.uid !== "device");
   function denied(e, id){
     console.error("[sync]", id, e && (e.code || e.message || e));
+    if (e && e.code === "permission-denied"){ blocked = true; syncStatusRender(); }
     if (!warned && e && e.code === "permission-denied"){ warned = true; toast("Live sync is blocked. Firestore rules need the shared collection.", "bad"); }
   }
   function watch(slot, col, id, onData){
@@ -886,15 +890,25 @@ const SYNC = (function(){
     if (subs[slot] && subs[slot].id === col + "/" + id) return;
     stop(slot);
     let first = true;
-    const un = fb.fs.onSnapshot(fb.fs.doc(fb.db, col, id), snap => {
+    let last = null;
+    const un = fb.fs.onSnapshot(fb.fs.doc(fb.db, col, id), { includeMetadataChanges: true }, snap => {
+      meta[slot] = Object.assign(meta[slot] || {}, { cache: snap.metadata.fromCache });
+      if (!snap.metadata.hasPendingWrites && snap.exists()){
+        const d = snap.data(), t = d.updatedAt && d.updatedAt.toMillis ? d.updatedAt.toMillis() : null;
+        meta[slot].at = t; meta[slot].by = d.updatedByName || ""; meta[slot].mine = d.updatedBy === user.uid;
+      }
+      meta[slot].ok = true; blocked = false; syncStatusRender();
       if (snap.metadata.hasPendingWrites) return;                 // our own write coming back
       if (!snap.exists() && snap.metadata.fromCache) return;      // not heard from the server yet
+      const raw = snap.exists() ? JSON.stringify(snap.data()) : "";
+      if (!first && raw === last) return;                         // only the sync state changed
+      last = raw;
       const f = first; first = false;
       try { onData(snap.exists() ? snap.data() : null, f); } catch (e) { console.error("[sync] apply", id, e); }
     }, e => denied(e, id));
     subs[slot] = { id: col + "/" + id, un };
   }
-  function stop(slot){ if (subs[slot]){ try { subs[slot].un(); } catch (e) {} delete subs[slot]; } }
+  function stop(slot){ if (subs[slot]){ try { subs[slot].un(); } catch (e) {} delete subs[slot]; } delete meta[slot]; }
   function stopAll(){ Object.keys(subs).forEach(stop); }
   // Replaces just the named top-level fields (or dotted paths) of a shared doc.
   async function write(id, data, fields){
@@ -902,12 +916,44 @@ const SYNC = (function(){
     try {
       const clean = JSON.parse(JSON.stringify(data));
       clean.updatedAt = fb.fs.serverTimestamp(); clean.updatedBy = user.uid;
-      await fb.fs.setDoc(fb.fs.doc(fb.db, "shared", id), clean, { mergeFields: [...fields, "updatedAt", "updatedBy"] });
+      clean.updatedByName = (profile && profile.name) || "";
+      await fb.fs.setDoc(fb.fs.doc(fb.db, "shared", id), clean, { mergeFields: [...fields, "updatedAt", "updatedBy", "updatedByName"] });
       return true;
     } catch (e) { denied(e, id); return false; }
   }
-  return { live, watch, stop, stopAll, write };
+  return { live, watch, stop, stopAll, write, meta, isBlocked: () => blocked };
 })();
+
+/* Small line under the page title: is this screen live, and who changed it last. */
+function syncAgo(t){
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (s < 45) return "just now";
+  const m = Math.round(s / 60); if (m < 60) return m + " min ago";
+  const h = Math.round(m / 60); if (h < 24) return h + " hr ago";
+  return prettyDate(new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 10), { day: "numeric", month: "short" });
+}
+function syncStatusRender(){
+  const el = document.getElementById("syncStat"); if (!el) return;
+  const shared = tab === "shift" || tab === "ops" || tab === "routes";
+  if (!user || !shared || user.uid === "preview"){ el.hidden = true; return; }
+  let kind, text;
+  if (user.uid === "device"){ kind = "off"; text = "Saved on this device only"; }
+  else if (!navigator.onLine){ kind = "warn"; text = "Offline · changes will sync when you're back online"; }
+  else if (SYNC.isBlocked()){ kind = "bad"; text = "Not syncing · ask an admin to check access"; }
+  else {
+    const m = SYNC.meta[tab === "routes" ? "routes" : "shift"];
+    if (!m || !m.ok || m.cache){ kind = "warn"; text = "Connecting…"; }
+    else {
+      kind = "good";
+      text = "Live";
+      if (m.at) text += ` · updated ${syncAgo(m.at)}${m.by && !m.mine ? " by " + m.by.split(" ")[0] : m.mine ? " by you" : ""}`;
+    }
+  }
+  el.dataset.kind = kind; el.lastChild.textContent = text; el.hidden = false;
+}
+window.addEventListener("online", syncStatusRender);
+window.addEventListener("offline", syncStatusRender);
+setInterval(syncStatusRender, 30000);
 
 /* --- shift inputs + live ops: one shared record per date and AM/PM --- */
 const ctxOf = () => ($("date").value || today()) + "|" + shift;
@@ -1019,7 +1065,7 @@ function rtApply(data, first){
   if (textChanged) MAP.refresh();
 }
 function syncRoutesStart(){ SYNC.watch("routes", "shared", "routes", rtApply); }
-function syncReset(){ SYNC.stopAll(); syncCtx = null; syncShiftId = null; syncDirty.clear(); rtDirty.clear(); opsDirty = false; }
+function syncReset(){ setTimeout(syncStatusRender); SYNC.stopAll(); syncCtx = null; syncShiftId = null; syncDirty.clear(); rtDirty.clear(); opsDirty = false; }
 document.addEventListener("visibilitychange", () => { if (document.hidden){ syncShiftFlush(); rtFlush(); } });
 
 function wkPrefillShift(force){
@@ -1540,9 +1586,41 @@ $("installBtn").addEventListener("click", runInstall);
 $("installBtn2").addEventListener("click", runInstall);
 window.addEventListener("appinstalled", () => { $("installBtn").hidden = true; toast("Shift Report is on your home screen"); });
 if ("serviceWorker" in navigator && location.protocol !== "file:"){
-  const reg = () => navigator.serviceWorker.register("sw.js").catch(() => {});
+  const reg = () => navigator.serviceWorker.register("sw.js").then(r => { swReg = r; }).catch(() => {});
   if (document.readyState === "complete") reg(); else window.addEventListener("load", reg);
 }
+
+/* ---------- new version available ----------
+   Asks the site for index.html's fingerprint (no download) every few
+   minutes and whenever the app comes back to the front. If it differs
+   from the one this page opened with, a bar offers a one-tap refresh. */
+let swReg = null, verSeen = null, verBusy = false;
+async function verFingerprint(){
+  const r = await fetch("index.html", { method: "HEAD", cache: "no-store" });
+  if (!r.ok) return null;
+  return r.headers.get("etag") || r.headers.get("last-modified") || null;
+}
+async function verCheck(){
+  if (verBusy || location.protocol === "file:" || !navigator.onLine || !$("updateBar").hidden) return;
+  verBusy = true;
+  try {
+    const f = await verFingerprint();
+    if (!f) return;
+    if (verSeen === null){ verSeen = f; return; }
+    if (f !== verSeen){ $("updateBar").hidden = false; if (swReg) swReg.update().catch(() => {}); }
+  } catch (e) {} finally { verBusy = false; }
+}
+$("updateBtn").addEventListener("click", async () => {
+  $("updateBtn").disabled = true; $("updateBtn").textContent = "Refreshing…";
+  try { syncShiftFlush(); rtFlush(); } catch (e) {}
+  try { if (swReg) await swReg.update(); } catch (e) {}
+  try { const ks = await caches.keys(); await Promise.all(ks.filter(k => k.startsWith("shift-report-")).map(k => caches.delete(k))); } catch (e) {}
+  setTimeout(() => location.reload(), 300);
+});
+verCheck();
+setInterval(verCheck, 5 * 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) verCheck(); });
+window.addEventListener("online", verCheck);
 
 /* =====================================================================
    TRAINING

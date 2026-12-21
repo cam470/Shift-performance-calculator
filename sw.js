@@ -12,7 +12,7 @@
    - Anything else (Firebase sign in and database calls) is left alone.
 
    When you change the list below, bump VERSION so phones pick it up. */
-const VERSION = "v10";
+const VERSION = "v11";
 const CACHE = "shift-report-" + VERSION;
 const APP_SHELL = [
   "./",
@@ -49,7 +49,7 @@ self.addEventListener("activate", event => {
 async function networkFirst(req){
   const cache = await caches.open(CACHE);
   try {
-    const res = await fetch(req);
+    const res = await fetch(req, { cache: "no-cache" });
     if (res && res.ok) cache.put(req, res.clone());
     return res;
   } catch (e) {

@@ -1670,3 +1670,18 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 @media (max-width:620px){
   .wk-card .wk-dsp-line{font-size:10px}
 }
+
+/* live sync status under the page title */
+.sync-stat{display:flex;align-items:center;gap:7px;margin:4px 0 0;font-size:12.5px;font-weight:600;color:var(--ns-muted)}
+.sync-stat i{width:8px;height:8px;border-radius:50%;background:var(--ns-muted);flex:none}
+.sync-stat[data-kind="good"] i{background:var(--ns-good);box-shadow:0 0 0 3px var(--ns-good-soft)}
+.sync-stat[data-kind="warn"] i{background:var(--ns-warn)}
+.sync-stat[data-kind="warn"]{color:var(--ns-warn-text)}
+.sync-stat[data-kind="bad"] i{background:var(--ns-bad)}
+.sync-stat[data-kind="bad"]{color:var(--ns-bad-text)}
+
+/* new version bar */
+.update-bar{position:sticky;top:0;z-index:50;display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;
+  padding:10px 16px;background:var(--ns-good-soft);border-bottom:1px solid var(--ns-good-line);color:var(--ns-good-text);font-weight:600;font-size:14px;
+  backdrop-filter:blur(8px)}
+.update-bar[hidden]{display:none}
