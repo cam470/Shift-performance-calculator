@@ -159,6 +159,7 @@
             </div>
           </div>
           <p class="summary" id="summaryLine"></p>
+          <div class="notes-draft"><button class="btn secondary sm" id="draftNotes" type="button">Draft the notes</button><span class="muted">From the numbers above and the Risk tab. Edit before you save.</span></div>
           <div class="notes2">
             <label class="f">Variance and reason<textarea id="varReason" placeholder="Why the shift was over or under plan"></textarea></label>
             <label class="f">Key risk and action<textarea id="keyRisk" placeholder="Anything that could go wrong, and what you're doing about it"></textarea></label>
@@ -323,6 +324,7 @@
       <section class="card rk-up" id="rkDrop">
         <div class="card-head"><h2>ITMS exports <span class="rk-age" id="rkAge" hidden></span></h2><button class="btn primary sm" id="rkUpBtn" type="button">Upload ITMS exports</button></div>
         <input type="file" id="rkFile" accept=".xlsx,.csv" multiple hidden>
+        <button class="link quiet rk-alert-btn" id="rkAlertBtn" type="button">Turn on alerts on this device</button>
         <ul class="rk-status" id="rkStatus"></ul>
         <p class="part-note">Export <b>In delivery</b> and <b>Delivered</b> from ITMS and upload both (you can pick them together, or drop them here). Upload fresh ones whenever you want an update. Everyone signed in sees the result.</p>
       </section>
@@ -336,6 +338,11 @@
         <p class="part-note rk-explain"><b>Pace</b> is stops delivered per hour since the driver's first drop, not counting breaks (each 30 min stopped counts as one break). <b>Finish</b> is when they'll reach their last stop at that pace. A <b>*</b> means it's still an early guess: under 12 stops done, so it's blended with a planned 5 minutes a stop.</p>
         <div class="rk-list" id="rkList"></div>
         <div id="rkLog"></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Shift history</h2><button class="btn secondary sm" id="rkHistBtn" type="button">Show the last 2 weeks</button></div>
+        <p class="part-note">Every shift is saved from its last ITMS update. Over time this shows which routes run late, before the vans even leave.</p>
+        <div id="rkHist"></div>
       </section>
     </main>
 
@@ -2218,6 +2225,15 @@ function tickOps(){
 setInterval(tickOps, 30000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) tickOps(); });
 
+$("draftNotes").addEventListener("click", () => {
+  const d = RISK.draft();
+  if (!d.varReason && !d.keyRisk) return toast("Fill in the volumes and drivers first", "bad");
+  const busy = $("varReason").value.trim() || $("keyRisk").value.trim();
+  if (busy && !confirm("Replace what's already in the notes?")) return;
+  $("varReason").value = d.varReason; $("keyRisk").value = d.keyRisk;
+  ["varReason", "keyRisk"].forEach(id => $(id).dispatchEvent(new Event("input", { bubbles: true })));
+  toast("Notes drafted. Check them before you save");
+});
 $("issueType").innerHTML = LIVE.issues.map(t => `<option value="${esc(t.id)}">${esc(t.title)}</option>`).join("");
 function syncIssueForm(){
   const t = LIVE.issues.find(x => x.id === $("issueType").value);
@@ -3881,13 +3897,13 @@ const RISK = (() => {
   }
   function start(){
     loadLocal();
-    const keep = (slot, set) => SYNC.watch(slot, "shared", slot, data => { set(data); saveLocal(); if (tab === "risk") render(); else badge(); });
+    const keep = (slot, set) => SYNC.watch(slot, "shared", slot, data => { set(data); saveLocal(); if (tab === "risk") render(); else badge(); if (slot !== "riskM") afterUpdate(false); });
     keep("riskT", d => T = d); keep("riskD", d => D = d); keep("riskM", d => M = d);
     badge();
   }
 
-  async function upload(files){
-    if (busy || !files.length) return;
+  async function upload(files, src = "manual"){
+    if (busy || !files.length) return false;
     busy = true; $("rkUpBtn").disabled = true; $("rkUpBtn").textContent = "Reading…";
     const done = [];
     try {
@@ -3897,23 +3913,247 @@ const RISK = (() => {
         if (x.kind === "T"){
           const prev = T && T.day === x.day && T.shift === x.shift && T.at < x.at
             ? { at: T.at, s: Object.fromEntries(Object.entries(T.c).map(([k, g]) => [k, new Set(g.left.map(r => r.split("|")[1])).size])) } : null;
-          T = { day: x.day, shift: x.shift, at: x.at, cutoff: x.cutoff, rows: x.rows, prev, c: {} };
+          T = { day: x.day, shift: x.shift, at: x.at, cutoff: x.cutoff, rows: x.rows, prev, src, c: {} };
           Object.entries(x.c).forEach(([k, g]) => T.c[k] = { name: g.name, sp: g.sp, out: g.out || null, left: g.list });
           if (M && M.day !== T.day) M = { day: T.day, rescues: [] };
           await put("riskT", T);
           done.push(`In delivery: ${x.rows.toLocaleString()} parcels, ${drivers} drivers`);
         } else {
-          D = { day: x.day, shift: x.shift, at: x.at, rows: x.rows, c: {} };
+          D = { day: x.day, shift: x.shift, at: x.at, rows: x.rows, src, c: {} };
           Object.entries(x.c).forEach(([k, g]) => D.c[k] = { name: g.name, sp: g.sp, out: g.out || null, done: g.list });
           await put("riskD", D);
           done.push(`Delivered: ${x.rows.toLocaleString()} parcels`);
         }
       }
       saveLocal(); render();
-      toast(done.join(" · "));
-    } catch (e){ console.error(e); toast(e.message || "Couldn't read that file", "bad"); }
+      toast((src === "auto" ? "From ITMS: " : "") + done.join(" · "));
+      afterUpdate(true);
+      return true;
+    } catch (e){ console.error(e); toast(e.message || "Couldn't read that file", "bad"); return false; }
     finally { busy = false; $("rkUpBtn").disabled = false; $("rkUpBtn").textContent = "Upload ITMS exports"; $("rkFile").value = ""; }
   }
+
+  /* ---------- what an update sets off ----------
+     The device that uploaded fills the Shift tab, raises Live ops issues
+     and saves the shift's history (everyone else gets those through live
+     sync). Every device shows its own alerts. */
+  function afterUpdate(mine){
+    try {
+      if (mine){ autoFill(); autoIssues(); saveHistory(); }
+      alerts();
+    } catch (e){ console.error("[risk] follow-up", e); }
+  }
+  const sameShift = () => T && T.day === ($("date").value || today()) && T.shift === shift;
+
+  // Actual volume, drivers and redeliveries on the Shift tab. A box is only
+  // filled if it's empty or still holds what ITMS put there last time, so
+  // anything typed by hand is left alone.
+  const filledKey = () => "itmsFilled:" + ($("date").value || today()) + "|" + shift;
+  function autoFill(){
+    if (!sameShift()) return;
+    const R = compute(); if (!R) return;
+    const dOk = D && D.day === T.day;
+    const jdws = new Set(); let failed = 0;
+    Object.values(T.c).forEach(g => g.left.forEach(r => jdws.add(r.split("|")[0])));
+    if (dOk) Object.values(D.c).forEach(g => g.done.forEach(r => {
+      const p = r.split("|"); if (p[3] && p[3] !== T.shift) return;
+      jdws.add(p[0]); if (p[4] === "f") failed++;
+    }));
+    let mem = {}; try { mem = JSON.parse(localStorage.getItem(filledKey()) || "{}"); } catch (e) {}
+    const put = (id, v) => {
+      const el = $(id), was = mem[id];
+      if (el.value !== "" && el.value !== was) return;
+      if (el.value === String(v)) return;
+      el.value = String(v); mem[id] = String(v);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    put("av", jdws.size);
+    put("ad", R.list.length);
+    if (dOk && failed) put("red", failed);
+    try { localStorage.setItem(filledKey(), JSON.stringify(mem)); } catch (e) {}
+  }
+
+  // Live ops issues for late and idle drivers. Each is raised once; if the
+  // next export shows it's cleared, it resolves itself. One a person
+  // resolved isn't raised again this shift.
+  function autoIssues(){
+    if (!sameShift()) return;
+    const R = compute(); if (!R) return;
+    opsLoad();
+    const now = Date.now(), want = new Map();
+    R.list.forEach(d => {
+      const who = `${d.route ? `Route ${d.route} · ` : ""}${d.short}`;
+      if (d.level === "bad") want.set(`risk:${d.k}:route-risk`, { type: "route-risk", driver: who,
+        note: `From ITMS ${hm(R.asOf)}: ${plural(d.stops.size, "stop", "stops")} left, done about ${hm(d.finish)}, about ${d.over} won't make the ${T.cutoff} cut-off.` });
+      const idle = d.flags.find(f => /^No drops? /.test(f.t));
+      if (idle) want.set(`risk:${d.k}:idle`, { type: "idle", driver: who, note: `From ITMS ${hm(R.asOf)}: ${idle.t}.` });
+    });
+    let changed = false;
+    ops.issues.forEach(x => { if (x.auto && !x.resolved && !want.has(x.auto)){ x.resolved = now; x.autoCleared = true; changed = true; } });
+    want.forEach((v, key) => {
+      if (!LIVE.issues.some(t => t.id === v.type)) return;
+      const prev = ops.issues.filter(x => x.auto === key);
+      const open = prev.find(x => !x.resolved);
+      if (open){ if (open.note !== v.note){ open.note = v.note; changed = true; } return; }
+      if (prev.some(x => !x.autoCleared)) return;
+      ops.issues.push({ id: now.toString(36) + Math.random().toString(36).slice(2, 6), type: v.type, driver: v.driver, note: v.note, created: now, steps: {}, auto: key });
+      changed = true;
+    });
+    if (changed){ opsSave(); if (tab === "ops") renderOps(); else updateOpsBadge(); }
+  }
+
+  // An alert the first time a driver turns Late or stops dropping. Shows
+  // in the app, and through the Chrome extension if it's installed (which
+  // pops up even when the app isn't in front).
+  const alertKey = () => "riskAlerted:" + (T ? T.day + "|" + T.shift : "");
+  function alerts(){
+    if (!T) return;
+    const R = compute(); if (!R) return;
+    let seen = {}; try { seen = JSON.parse(localStorage.getItem(alertKey()) || "{}"); } catch (e) {}
+    const fresh = Date.now() - T.at < 2 * 3600000;
+    const out = [];
+    R.list.forEach(d => {
+      const where = d.route ? `Route ${d.route}` : d.agency;
+      if (d.level === "bad" && !seen["late:" + d.k]){ seen["late:" + d.k] = 1; out.push({ title: `${d.short} is now Late`, body: `${where}: ${plural(d.stops.size, "stop", "stops")} left, done about ${hm(d.finish)}. About ${d.over} won't make ${T.cutoff}.` }); }
+      const idle = d.flags.find(f => /^No drops? /.test(f.t));
+      if (idle && !seen["idle:" + d.k + ":" + (d.last ? d.last.t : 0)]){ seen["idle:" + d.k + ":" + (d.last ? d.last.t : 0)] = 1; out.push({ title: `${d.short}: ${idle.t}`, body: `${where}: ${plural(d.stops.size, "stop", "stops")} left.` }); }
+    });
+    try { localStorage.setItem(alertKey(), JSON.stringify(seen)); } catch (e) {}
+    if (!fresh) return;                 // don't alarm anyone about an old export
+    out.slice(0, 4).forEach(a => {
+      toast(a.title, "bad");
+      window.postMessage({ type: "shift-report:alert", title: a.title, body: a.body }, location.origin);
+      try { if ("Notification" in window && Notification.permission === "granted" && document.hidden) new Notification(a.title, { body: a.body, tag: a.title }); } catch (e) {}
+    });
+  }
+
+  /* ---------- shift history ----------
+     Each update saves the shift's summary over the last one, so the final
+     export of a shift is what's kept. Shared under shared/hist_<day>_<shift>. */
+  function summary(){
+    const R = compute(); if (!R) return null;
+    const drivers = {};
+    R.list.forEach(d => drivers[d.k] = {
+      name: d.short, route: d.route || null, agency: d.agency || "", stops: d.doneStops + d.stops.size, left: d.stops.size,
+      parcels: d.doneParcels + d.parcels, pace: d.obs ? Math.round(d.obs * 10) / 10 : null, perStop: d.perStop != null ? Math.round(d.perStop * 10) / 10 : null,
+      firstDrop: d.firstDrop || null, lastDrop: d.last ? d.last.t : null, finish: Math.round(d.finish), level: d.level, breaks: d.breaks, failed: d.failed
+    });
+    return { day: T.day, shift: T.shift, at: R.asOf, cutoff: T.cutoff, drivers: R.list.length,
+      late: R.list.filter(d => d.level === "bad").length, tight: R.list.filter(d => d.level === "warn").length,
+      delivered: R.deliveredN, left: R.leftN, atRisk: R.atRisk, onTrack: R.onTrack != null ? Math.round(R.onTrack * 10) / 10 : null,
+      rescues: R.rescues.length, d: drivers };
+  }
+  const HIST_LOCAL = "riskHistory";
+  async function saveHistory(){
+    const s = summary(); if (!s) return;
+    try { const h = JSON.parse(localStorage.getItem(HIST_LOCAL) || "{}"); h[s.day + "_" + s.shift] = s;
+      Object.keys(h).sort().reverse().slice(60).forEach(k => delete h[k]); localStorage.setItem(HIST_LOCAL, JSON.stringify(h)); } catch (e) {}
+    await put(`hist_${s.day}_${s.shift}`, s);
+  }
+  async function loadHistory(){
+    let list = [];
+    if (SYNC.live()){
+      try {
+        const q = fb.fs.query(fb.fs.collection(fb.db, "shared"), fb.fs.where(fb.fs.documentId(), ">=", "hist_"), fb.fs.where(fb.fs.documentId(), "<", "hist_~"));
+        (await fb.fs.getDocs(q)).forEach(d => list.push(d.data()));
+      } catch (e){ console.error("[risk] history", e); toast("Couldn't load the history", "bad"); }
+    }
+    if (!list.length){ try { list = Object.values(JSON.parse(localStorage.getItem(HIST_LOCAL) || "{}")); } catch (e) {} }
+    return list.sort((a, b) => (b.day + b.shift).localeCompare(a.day + a.shift)).slice(0, 28);
+  }
+  function historyHtml(list){
+    if (!list.length) return `<p class="part-note">Nothing saved yet. Each shift is saved automatically from its last ITMS update.</p>`;
+    const cutMs = h => { const [a, b] = (h.cutoff || CUT[h.shift]).split(":").map(Number); const d = new Date(h.day + "T00:00:00"); d.setHours(a, b, 0, 0); return d.getTime(); };
+    const shifts = list.map(h => `<tr><th scope="row">${esc(prettyDate(h.day, { weekday: "short", day: "numeric", month: "short" }))} ${h.shift}</th>
+      <td class="num">${h.drivers}</td><td class="num ${h.late ? "bad" : ""}">${h.late}</td><td class="num ${h.atRisk ? "bad" : ""}">${h.atRisk}</td>
+      <td class="num">${h.onTrack != null ? h.onTrack.toFixed(1) + "%" : "–"}</td><td class="num">${h.rescues || 0}</td></tr>`).join("");
+    // Each route, AM and PM kept apart because their cut-offs differ
+    const routes = new Map(), people = new Map();
+    list.forEach(h => {
+      // A route counts once a shift: late if any of its drivers was, and
+      // its finish is its last driver's
+      const day = new Map();
+      Object.values(h.d || {}).forEach(d => {
+        if (!d.route) return;
+        const x = day.get(d.route) || { late: false, finish: 0, pace: [] };
+        if (d.level === "bad") x.late = true;
+        if (d.finish) x.finish = Math.max(x.finish, d.finish);
+        if (d.pace) x.pace.push(d.pace);
+        day.set(d.route, x);
+      });
+      day.forEach((x, route) => {
+        const k = `${route}|${h.shift}`;
+        const r = routes.get(k) || { route, shift: h.shift, n: 0, late: 0, spare: [], pace: [] };
+        r.n++; if (x.late) r.late++;
+        if (x.finish) r.spare.push((cutMs(h) - x.finish) / 60000);
+        r.pace.push(...x.pace);
+        routes.set(k, r);
+      });
+    });
+    list.forEach(h => Object.values(h.d || {}).forEach(d => {
+      const p = people.get(d.name) || { name: d.name, n: 0, late: 0, pace: [] };
+      p.n++; if (d.level === "bad") p.late++; if (d.pace) p.pace.push(d.pace);
+      people.set(d.name, p);
+    }));
+    const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+    const rRows = [...routes.values()].sort((a, b) => b.late / b.n - a.late / a.n || a.route - b.route).map(r => {
+      const sp = avg(r.spare), pc = avg(r.pace);
+      return `<tr><th scope="row">Route ${r.route} <small>${r.shift}</small></th><td class="num">${r.n}</td>
+        <td class="num ${r.late ? "bad" : ""}">${r.late}${r.n ? ` <small>(${Math.round(r.late / r.n * 100)}%)</small>` : ""}</td>
+        <td class="num ${sp != null && sp < 30 ? "bad" : ""}">${sp == null ? "–" : sp >= 0 ? mins(sp * 60) + " spare" : mins(-sp * 60) + " over"}</td>
+        <td class="num">${pc ? pc.toFixed(0) + "/hr" : "–"}</td></tr>`;
+    }).join("");
+    const lateFolk = [...people.values()].filter(p => p.late).sort((a, b) => b.late - a.late).slice(0, 8);
+    return `<p class="op-label">By shift</p>
+      <div class="rk-ag-wrap"><table class="rk-hist"><thead><tr><th>Shift</th><th>Drivers</th><th>Late</th><th>At risk</th><th>On track</th><th>Rescues</th></tr></thead><tbody>${shifts}</tbody></table></div>
+      <p class="op-label">By route</p>
+      <p class="part-note">Routes that run late most often come first. Spare is the average time between their finish and the cut-off.</p>
+      <div class="rk-ag-wrap"><table class="rk-hist"><thead><tr><th>Route</th><th>Shifts</th><th>Late</th><th>Average finish</th><th>Pace</th></tr></thead><tbody>${rRows || `<tr><td colspan="5">No routes yet</td></tr>`}</tbody></table></div>
+      ${lateFolk.length ? `<p class="op-label">Late most often</p><ul class="rk-log">${lateFolk.map(p => `<li><b>${esc(p.name)}</b>: late ${p.late} of ${plural(p.n, "shift", "shifts")}${p.pace.length ? ` · average pace ${avg(p.pace).toFixed(0)}/hr` : ""}</li>`).join("")}</ul>` : ""}`;
+  }
+
+  // The end-of-shift notes, written from the numbers for someone to edit
+  function draft(){
+    const n = id => Number($(id).value) || 0;
+    const pv = n("pv"), av = n("av"), pd = n("pd"), ad = n("ad");
+    const pct = (a, b) => { const v = (a - b) / b * 100; return (v >= 0 ? "+" : "") + v.toFixed(1) + "%"; };
+    const why = [];
+    if (pv && av) why.push(`Volume ${av.toLocaleString()} against ${pv.toLocaleString()} planned (${pct(av, pv)}).`);
+    if (pd && ad) why.push(`${plural(ad, "driver", "drivers")} against ${pd} planned${ad < pd ? `, ${pd - ad} short` : ad > pd ? `, ${ad - pd} extra` : ""}.`);
+    const risk = [];
+    const R = sameShift() ? compute() : null;
+    if (R){
+      const late = R.list.filter(d => d.level === "bad");
+      if (late.length) why.push(`${plural(late.length, "route", "routes")} ran late: ${late.map(d => `${d.route ? "route " + d.route : d.short} (${d.first})`).join(", ")}.`);
+      if (R.rescues.length) why.push(`${plural(R.rescues.length, "rescue", "rescues")} arranged.`);
+      late.forEach(d => {
+        const res = R.rescues.filter(r => r.from === d.k);
+        risk.push(`${d.route ? "Route " + d.route : d.short} (${d.first}): about ${d.over} stops at risk of missing ${T.cutoff}.` +
+          (res.length ? ` ${res.map(r => `${r.toName.split(" ")[0]} took ${plural(r.stops, "stop", "stops")} at ${hm(r.at)}`).join("; ")}.` : " No rescue logged yet."));
+      });
+      R.list.filter(d => d.level !== "bad" && d.flags.some(f => f.k === "bad")).forEach(d =>
+        risk.push(`${d.route ? "Route " + d.route : d.short} (${d.first}): ${d.flags.filter(f => f.k === "bad").map(f => f.t.toLowerCase()).join(", ")}.`));
+      if (!risk.length) risk.push(`No routes at risk at ${hm(R.asOf)}. ${R.onTrack != null ? R.onTrack.toFixed(1) + "% of parcels on track for the cut-off." : ""}`.trim());
+    }
+    return { varReason: why.join(" "), keyRisk: risk.join("\n") };
+  }
+
+  /* ---------- the Chrome extension ----------
+     The extension drops new ITMS exports into this page with a message. The
+     page only listens to itself (the extension's script runs inside it),
+     and only once someone is signed in. */
+  window.addEventListener("message", async e => {
+    if (e.source !== window || !e.data || e.data.type !== "shift-report:itms-files") return;
+    const reply = (ok, msg) => window.postMessage({ type: "shift-report:itms-ack", id: e.data.id, ok, msg }, location.origin);
+    if (!user) return reply(false, "Not signed in to Shift Report");
+    try {
+      const files = (e.data.files || []).map(f => new File([Uint8Array.from(atob(f.b64), c => c.charCodeAt(0))], f.name, { lastModified: f.at || Date.now() }));
+      const ok = await upload(files, "auto");
+      reply(ok, ok ? "Uploaded" : "Shift Report couldn't read it");
+    } catch (err){ reply(false, String(err && err.message || err)); }
+  });
+  document.documentElement.dataset.shiftReport = "ready";   // tells the extension the page can take files
+
 
   /* ---------- the sums ----------
      Pace comes from the delivered export: stops done since the first drop,
@@ -4208,7 +4448,7 @@ const RISK = (() => {
     badge();
     const R = compute();
     const st = [];
-    if (T) st.push(`In delivery from <b>${hm(T.at)}</b> (${ago(T.at)}) · ${T.rows.toLocaleString()} parcels`);
+    if (T) st.push(`In delivery from <b>${hm(T.at)}</b> (${ago(T.at)}) · ${T.rows.toLocaleString()} parcels${T.src === "auto" ? " · sent by the extension" : ""}`);
     else st.push(`No in-delivery export yet`);
     if (D && T && D.day === T.day) st.push(`Delivered from <b>${hm(D.at)}</b> (${ago(D.at)}) · ${D.rows.toLocaleString()} parcels`);
     else st.push(`No delivered export yet. Add it to get each driver's real pace.`);
@@ -4360,9 +4600,21 @@ const RISK = (() => {
     const op = t.closest("[data-rkopen]");
     if (op && !t.closest("button")){ open = open === op.dataset.rkopen ? null : op.dataset.rkopen; render(); }
   });
+  $("rkHistBtn").addEventListener("click", async () => {
+    const b = $("rkHistBtn"); b.disabled = true; b.textContent = "Loading…";
+    $("rkHist").innerHTML = historyHtml(await loadHistory());
+    b.disabled = false; b.textContent = "Refresh";
+  });
+  $("rkAlertBtn").addEventListener("click", async () => {
+    if (!("Notification" in window)) return toast("This browser can't show alerts", "bad");
+    const p = await Notification.requestPermission();
+    toast(p === "granted" ? "Alerts on for this device" : "Alerts are blocked in this browser's settings", p === "granted" ? "" : "bad");
+    $("rkAlertBtn").hidden = p === "granted";
+  });
+  if ("Notification" in window && Notification.permission === "granted") $("rkAlertBtn").hidden = true;
   setInterval(() => { if (tab === "risk" && T) render(); else badge(); }, 60000);
 
-  return { start, render, badge, reset(){ T = D = M = null; open = rescue = null; } };
+  return { start, render, badge, draft, reset(){ T = D = M = null; open = rescue = null; } };
 })();
 
 async function forgetDriverNamesInFirebase(){

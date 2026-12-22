@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en-GB"><head><meta charset="utf-8"><title>Shift Report ITMS sync</title>
+<style>
+  body{font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:14px;width:320px;color:#1d1a20}
+  h1{font-size:15px;margin:0 0 10px}
+  .row{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #eee}
+  .row:first-of-type{border-top:0}
+  .muted{color:#6b6470}
+  .ok{color:#1d7a46}.bad{color:#b3261e}
+  ul{list-style:none;margin:8px 0 0;padding:0;max-height:200px;overflow:auto}
+  li{padding:5px 0;border-top:1px solid #f0f0f0;font-size:12.5px}
+  button{font:inherit;padding:7px 10px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer}
+  .btns{display:flex;gap:8px;margin-top:12px}
+</style></head>
+<body>
+  <h1>Shift Report ITMS sync</h1>
+  <div class="row"><span>Watching downloads</span><b id="watch">–</b></div>
+  <div class="row"><span>Automatic exports</span><b id="auto">–</b></div>
+  <div class="row"><span>Sends to</span><span id="app" class="muted"></span></div>
+  <p class="muted" style="margin:10px 0 0">Recent</p>
+  <ul id="hist"><li class="muted">Nothing yet. Export In delivery and Delivered from ITMS and they'll be sent here automatically.</li></ul>
+  <div class="btns"><button id="open">Open Shift Report</button><button id="opts">Settings</button></div>
+  <script src="popup.js"></script>
+</body></html>

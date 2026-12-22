@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en-GB"><head><meta charset="utf-8"><title>Shift Report ITMS sync: settings</title>
+<style>
+  body{font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:620px;margin:32px auto;padding:0 20px;color:#1d1a20}
+  h1{font-size:20px} h2{font-size:16px;margin-top:28px}
+  label{display:block;margin:12px 0 4px;font-weight:600}
+  input[type=text],input[type=url],input[type=number],input[type=time]{font:inherit;padding:8px 10px;border:1px solid #ccc;border-radius:8px;width:100%;box-sizing:border-box}
+  .two{display:flex;gap:12px}.two>div{flex:1}
+  .chk{display:flex;gap:8px;align-items:center;font-weight:500}
+  .muted{color:#6b6470;font-size:13.5px}
+  button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid #8b2a4a;background:#8b2a4a;color:#fff;cursor:pointer;margin-top:14px}
+  button.sec{background:#fff;color:#1d1a20;border-color:#ccc}
+  #msg{margin-left:10px}
+</style></head>
+<body>
+  <h1>Shift Report ITMS sync</h1>
+  <p class="muted">Sends your ITMS exports to Shift Report as soon as they download. No passwords are stored: it uses the sign-ins already open in this Chrome.</p>
+
+  <h2>Shift Report</h2>
+  <label for="appUrl">Shift Report address</label>
+  <input type="url" id="appUrl">
+  <p class="muted">For testing this is the test copy. Change it to the live address when it's released.</p>
+
+  <h2>ITMS</h2>
+  <label for="itmsUrl">ITMS address</label>
+  <input type="url" id="itmsUrl" placeholder="https://… (copy it from the address bar when ITMS is open)">
+  <p class="muted">Needed so the extension can read ITMS's downloads. Press Allow after saving; Chrome will ask you to confirm.</p>
+  <button class="sec" id="allow" type="button">Allow ITMS</button>
+
+  <h2>What it does</h2>
+  <label class="chk"><input type="checkbox" id="watchDownloads"> Send ITMS exports to Shift Report when they download</label>
+  <label class="chk"><input type="checkbox" id="autoExport" disabled> Export from ITMS automatically <span class="muted">(coming once we've set it up on ITMS)</span></label>
+  <div class="two">
+    <div><label for="everyMin">Every (minutes)</label><input type="number" id="everyMin" min="5" max="60"></div>
+    <div><label for="from">From</label><input type="time" id="from"></div>
+    <div><label for="to">Until</label><input type="time" id="to"></div>
+  </div>
+
+  <button id="save" type="button">Save</button><span id="msg" class="muted"></span>
+  <script src="options.js"></script>
+</body></html>

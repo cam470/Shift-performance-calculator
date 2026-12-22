@@ -1802,3 +1802,13 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
   .rk-ag-btns{grid-column:1/-1;text-align:left;display:flex;gap:6px}
   .rk-ag-btns .btn{margin:0;flex:1}
 }
+
+.rk-hist{width:100%;border-collapse:collapse;font-size:14px;margin-bottom:12px}
+.rk-hist th,.rk-hist td{padding:7px 8px;border-top:1px solid var(--ns-line);text-align:left;white-space:nowrap}
+.rk-hist thead th{border-top:0;font-size:12px;font-weight:600;color:var(--ns-muted)}
+.rk-hist td.num{font-variant-numeric:tabular-nums}
+.rk-hist td.bad{color:var(--ns-bad-text);font-weight:600}
+.rk-hist small{color:var(--ns-muted);font-weight:500}
+.rk-alert-btn{display:inline-block;margin:0 0 6px}
+.notes-draft{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:4px 0 10px}
+.notes-draft .muted{font-size:13px}
