@@ -4001,7 +4001,6 @@ const RISK = (() => {
       const cold = L.filter(p => p.cold).length;
       if (cold && I.out && asOf - I.out > 3 * 3600000) flags.push({ k: "warn", t: `${cold} cold chain still on board` });
       else if (cold) flags.push({ k: "", t: `${cold} cold chain` });
-      const late = L.filter(p => p.late).length; if (late) flags.push({ k: "bad", t: `${late} timed out` });
       const failed = done.filter(x => x.failed).length; if (failed) flags.push({ k: failed / done.length >= .08 ? "bad" : "warn", t: `${failed} not delivered` });
       if (recent != null && obs && doneStops.size >= 8 && recent < obs * .7 && idle < 40) flags.push({ k: "warn", t: `Slowing: ${recent} stops in the last hour` });
       if (startGap != null && startGap >= 90) flags.push({ k: "warn", t: `First drop ${mins(startGap * 60)} after loading` });
