@@ -3891,7 +3891,9 @@ const RISK = (() => {
         const x = await parseFile(f);
         const drivers = Object.keys(x.c).length;
         if (x.kind === "T"){
-          T = { day: x.day, shift: x.shift, at: x.at, cutoff: x.cutoff, rows: x.rows, c: {} };
+          const prev = T && T.day === x.day && T.shift === x.shift && T.at < x.at
+            ? { at: T.at, s: Object.fromEntries(Object.entries(T.c).map(([k, g]) => [k, new Set(g.left.map(r => r.split("|")[1])).size])) } : null;
+          T = { day: x.day, shift: x.shift, at: x.at, cutoff: x.cutoff, rows: x.rows, prev, c: {} };
           Object.entries(x.c).forEach(([k, g]) => T.c[k] = { name: g.name, sp: g.sp, out: g.out || null, left: g.list });
           if (M && M.day !== T.day) M = { day: T.day, rescues: [] };
           await put("riskT", T);
@@ -3953,6 +3955,21 @@ const RISK = (() => {
       const doneStops = new Set(done.filter(x => !x.failed).map(x => x.pc));
       const first = done.length ? Math.min(...done.map(x => x.t)) : null;
       const lastX = done.length ? done.reduce((a, x) => x.t > a.t ? x : a) : null;
+      // Drops at the same postcode within a few minutes are one stop. The
+      // gaps between stops give time per stop; a gap of 25 min or more is
+      // taken as a break, not a slow stop.
+      const evs = [];
+      done.slice().sort((a, b) => a.t - b.t).forEach(x => {
+        const e = evs[evs.length - 1];
+        if (e && e.pc === x.pc && x.t - e.t <= 5 * 60000) e.t = x.t; else evs.push({ pc: x.pc, t: x.t });
+      });
+      const gaps = []; let breaks = 0;
+      for (let i = 1; i < evs.length; i++){ const g = (evs[i].t - evs[i - 1].t) / 60000; if (g >= 25) breaks++; else gaps.push(g); }
+      const perStop = gaps.length >= 3 ? gaps.reduce((a, g) => a + g, 0) / gaps.length : null;
+      const longest = gaps.length ? Math.max(...gaps) : null;
+      const recentN = dOk ? evs.filter(e => e.t > D.at - 3600000).length : 0;
+      const recent = dOk && first && D.at - first >= 75 * 60000 ? recentN : null;   // stops in the last hour
+      const startGap = first && I.out ? (first - I.out) / 60000 : null;
       const planSec = stopsL.size ? [...stopsL].reduce((a, [pc, n]) => a + planSecFor(distOf(pc), n), 0) / stopsL.size : 300;
       const planRate = 3600 / planSec;
       let obs = null;
@@ -3960,7 +3977,10 @@ const RISK = (() => {
       const w = obs ? Math.min(1, doneStops.size / 12) : 0;
       const rate = obs ? w * obs + (1 - w) * planRate : planRate;
       const from = done.length ? asOf : Math.max(asOf, (I.out || asOf) + OUT_DRIVE);
-      const finish = stopsL.size ? from + stopsL.size / rate * 3600000 : (lastX ? lastX.t : asOf);
+      let finish = stopsL.size ? from + stopsL.size / rate * 3600000 : (lastX ? lastX.t : asOf);
+      // A long day with no break yet will have one, so allow for it
+      const breakDue = stopsL.size && !breaks && I.out && finish - I.out > 5.5 * 3600000;
+      if (breakDue) finish += 30 * 60000;
       const level = !stopsL.size ? "done" : finish > cut ? "bad" : finish > cut - 30 * 60000 ? "warn" : "good";
       const dists = new Map(); L.forEach(p => dists.set(p.dist, (dists.get(p.dist) || 0) + 1));
       const routes = new Map(); [...L, ...done].forEach(p => { const r = routeOf(distOf(p.pc)); if (r) routes.set(r, (routes.get(r) || 0) + 1); });
@@ -3973,7 +3993,11 @@ const RISK = (() => {
       if (cold && I.out && asOf - I.out > 3 * 3600000) flags.push({ k: "warn", t: `${cold} cold chain still on board` });
       else if (cold) flags.push({ k: "", t: `${cold} cold chain` });
       const late = L.filter(p => p.late).length; if (late) flags.push({ k: "bad", t: `${late} timed out` });
-      const failed = done.filter(x => x.failed).length; if (failed) flags.push({ k: "warn", t: `${failed} not delivered` });
+      const failed = done.filter(x => x.failed).length; if (failed) flags.push({ k: failed / done.length >= .08 ? "bad" : "warn", t: `${failed} not delivered` });
+      if (recent != null && obs && doneStops.size >= 8 && recent < obs * .7 && idle < 40) flags.push({ k: "warn", t: `Slowing: ${recent} stops in the last hour` });
+      if (startGap != null && startGap >= 90) flags.push({ k: "warn", t: `First drop ${mins(startGap * 60)} after loading` });
+      if (!done.length && dOk && stopsL.size && I.out && D.at - I.out >= 90 * 60000) flags.push({ k: "bad", t: `No drops yet, loaded ${mins((D.at - I.out) / 1000)} ago` });
+      if (breakDue) flags.push({ k: "", t: "Break still to take" });
       if (dists.size >= 6) flags.push({ k: "", t: `${dists.size} districts` });
       const inbound = L.filter(p => p.rescued).length; if (inbound) flags.push({ k: "", t: `${inbound} from a rescue` });
       return {
@@ -3981,12 +4005,22 @@ const RISK = (() => {
         route: route ? route[0] : null, out: I.out, left: L, stops: stopsL, parcels: L.length,
         doneStops: doneStops.size, doneParcels: done.filter(x => !x.failed).length, last: lastX, rate, obs, planRate,
         finish, level, over: level === "bad" ? Math.ceil((finish - cut) / 3600000 * rate) + 1 : 0,
+        perStop, longest, recent, breaks, breakDue, startGap, firstDrop: first, failed, doneAll: done.length,
+        perStopParcels: stopsL.size ? L.length / stopsL.size : 0,
+        since: T.prev && T.prev.s[k] != null ? T.prev.s[k] - stopsL.size : null,
         spare: (cut - Math.max(Date.now(), finish)) / 1000, dists, flags
       };
     });
     const rank = { bad: 0, warn: 1, good: 2, done: 3 };
     list.sort((a, b) => rank[a.level] - rank[b.level] || b.finish - a.finish);
-    return { list, cut, asOf, dAt: dOk ? D.at : null, rescues, moved };
+    const atRisk = list.reduce((a, d) => {
+      if (d.level !== "bad") return a;
+      const stops = [...d.stops.values()].sort((x, y) => x - y);              // assume the quickest stops get done first
+      return a + stops.slice(Math.max(0, stops.length - d.over)).reduce((s, n) => s + n, 0);
+    }, 0);
+    const deliveredN = list.reduce((a, d) => a + d.doneParcels, 0), leftN = list.reduce((a, d) => a + d.parcels, 0);
+    const onTrack = deliveredN + leftN ? (deliveredN + leftN - atRisk) / (deliveredN + leftN) * 100 : null;
+    return { list, cut, asOf, dAt: dOk ? D.at : null, rescues, moved, atRisk, onTrack, deliveredN, leftN, prevAt: T.prev ? T.prev.at : null };
   }
 
   /* ---------- where people are ----------
@@ -4100,18 +4134,18 @@ const RISK = (() => {
       <div class="rk-big bad"><span>Late</span><b class="num">${n("bad")}</b></div>
       <div class="rk-big warn"><span>Tight</span><b class="num">${n("warn")}</b></div>
       <div class="rk-big good"><span>On time</span><b class="num">${n("good")}</b></div>
-      <div class="rk-mini"><span>Stops left</span><b class="num">${active.reduce((a, d) => a + d.stops.size, 0).toLocaleString()}</b></div>
-      <div class="rk-mini"><span>Parcels left</span><b class="num">${active.reduce((a, d) => a + d.parcels, 0).toLocaleString()}</b></div>
+      <div class="rk-mini ${R.atRisk ? "bad" : ""}"><span>Parcels at risk</span><b class="num">${R.atRisk.toLocaleString()}</b><small>won't make the cut-off</small></div>
+      <div class="rk-mini"><span>On track by cut-off</span><b class="num">${R.onTrack != null ? R.onTrack.toFixed(1) + "%" : "–"}</b><small>${R.deliveredN.toLocaleString()} done · ${R.leftN.toLocaleString()} left</small></div>
       <div class="rk-mini"><span>Last back by</span><b class="num">${latest ? hm(latest.finish) : "–"}</b><small>cut-off ${T.cutoff}${latest ? ` · ${esc(latest.first)}` : ""}</small></div>`;
 
     $("rkList").innerHTML = R.list.map(d => {
       const total = d.doneStops + d.stops.size;
       const pct = total ? Math.round(d.doneStops / total * 100) : 100;
       const isOpen = open === d.k;
-      const pace = d.obs ? `${d.rate.toFixed(0)}/hr` : d.doneStops ? `${d.rate.toFixed(0)}/hr*` : "–";
+      const pace = d.obs && d.doneStops >= 12 ? `${d.rate.toFixed(0)}/hr` : d.doneStops ? `${d.rate.toFixed(0)}/hr*` : "–";
       let html = `<div class="rk-drv ${d.level}${isOpen ? " open" : ""}" data-rkopen="${d.k}">
         <div class="rk-who"><b>${esc(d.short)}</b><span>${d.route ? `Route ${d.route}` : "No route"}${d.agency ? ` · ${esc(d.agency)}` : ""}${d.lwb ? " · LWB" : ""}</span></div>
-        <div class="rk-n"><b>${d.stops.size}</b><span>stops left</span></div>
+        <div class="rk-n"><b>${d.stops.size}</b><span>stops left${d.since != null && d.since > 0 ? ` <i class="rk-since">−${d.since}</i>` : ""}</span></div>
         <div class="rk-n"><b>${d.parcels}</b><span>parcels</span></div>
         <div class="rk-n"><b>${pace}</b><span>pace</span></div>
         <div class="rk-n fin"><b>${d.level === "done" ? "Done" : hm(d.finish)}</b><span>${d.level === "done" ? "" : "finish"}</span></div>
@@ -4120,10 +4154,23 @@ const RISK = (() => {
         ${d.flags.length ? `<div class="rk-flags">${d.flags.map(f => `<span class="rk-flag ${f.k}">${esc(f.t)}</span>`).join("")}</div>` : ""}
         ${d.level === "bad" || d.level === "warn" ? `<button class="btn primary sm rk-res" type="button" data-rkrescue="${d.k}">Rescue</button>` : ""}
       </div>`;
+      const stat = (label, val) => val == null || val === "" ? "" : `<div><span>${label}</span><b>${val}</b></div>`;
       if (isOpen) html += `<div class="rk-more">
-        <p>${d.doneStops} of ${total} stops done${d.out ? ` · out since ${hm(d.out)}` : ""}${d.last ? ` · last drop ${hm(d.last.t)} at ${esc(d.last.pc)}` : ""}</p>
+        <div class="rk-stats">
+          ${stat("Time per stop", d.perStop != null ? `${d.perStop.toFixed(1)} min` : "")}
+          ${stat("Last hour", d.recent != null ? plural(d.recent, "stop", "stops") : "")}
+          ${stat("Parcels per stop", d.perStopParcels ? d.perStopParcels.toFixed(1) : "")}
+          ${stat("Loaded", d.out ? hm(d.out) : "")}
+          ${stat("First drop", d.firstDrop ? `${hm(d.firstDrop)}${d.startGap != null ? ` <small>(+${mins(d.startGap * 60)})</small>` : ""}` : "")}
+          ${stat("Last drop", d.last ? `${hm(d.last.t)} <small>${esc(d.last.pc)}</small>` : "")}
+          ${stat("Longest stop", d.longest != null ? `${Math.round(d.longest)} min` : "")}
+          ${stat("Breaks", d.doneAll ? (d.breaks ? d.breaks : d.breakDue ? "none yet (30 min allowed)" : "none") : "")}
+          ${stat("Not delivered", d.doneAll ? `${d.failed} <small>(${Math.round(d.failed / d.doneAll * 100)}%)</small>` : "")}
+          ${stat(`Done since ${R.prevAt ? hm(R.prevAt) : ""}`, d.since != null ? plural(Math.max(0, d.since), "stop", "stops") : "")}
+        </div>
+        <p>${d.doneStops} of ${total} stops done.</p>
         <p>${d.over ? `About <b>${d.over}</b> stops won't make the ${T.cutoff} cut-off at this pace.` : d.level === "done" ? "Nothing left in delivery." : `About ${mins(d.spare)} to spare before the ${T.cutoff} cut-off.`}
-          ${d.obs ? `Pace is from their drops since ${hm(d.last ? Math.min(d.last.t, R.dAt) - d.doneStops / d.obs * 3600000 : R.dAt)}.` : `Pace is the planned rate${d.doneStops ? ", blended with their first few drops" : " until the delivered export shows some drops"}.`}</p>
+          ${d.obs && d.doneStops >= 12 ? `Pace is from their drops since ${hm(d.firstDrop)}.` : d.doneStops ? `Pace blends their first ${plural(d.doneStops, "stop", "stops")} with the planned rate (marked *).` : "Pace is the planned rate until the delivered export shows some drops."}${d.breakDue ? " The finish time allows for a 30 min break." : ""}</p>
         <div class="rk-dists">${[...d.dists].sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span>${esc(k)} <b>${v}</b></span>`).join("")}</div>
       </div>`;
       if (rescue && rescue.k === d.k) html += rescuePanel(R, d);

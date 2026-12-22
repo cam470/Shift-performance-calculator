@@ -1753,3 +1753,11 @@ html.theme-fade,html.theme-fade *,html.theme-fade *::before,html.theme-fade *::a
 .rk-log{margin:0;padding-left:18px;font-size:13px;color:var(--ns-ink-2)}
 .rk-log li{margin:3px 0}
 .rk-drv.bad,.rk-drv.warn,.rk-drv.good,.rk-drv.done{color:var(--ns-ink)}
+
+.rk-stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin:2px 0 10px}
+.rk-stats div{padding:7px 9px;border-radius:var(--ns-r-sm);background:var(--ns-surface);border:1px solid var(--ns-line)}
+.rk-stats span{display:block;font-size:11.5px;color:var(--ns-muted)}
+.rk-stats b{font-size:15px;font-variant-numeric:tabular-nums}
+.rk-stats small{font-weight:500;color:var(--ns-muted)}
+.rk-since{font-style:normal;color:var(--ns-good-text);font-weight:600}
+.rk-mini.bad{border-color:var(--ns-bad-line)} .rk-mini.bad b{color:var(--ns-bad-text)}
