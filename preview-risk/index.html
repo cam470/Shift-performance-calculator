@@ -322,14 +322,19 @@
     <!-- Risk: who won't make the cut-off, from the ITMS exports -->
     <main id="riskView" class="content" hidden>
       <section class="card rk-up" id="rkDrop">
-        <div class="card-head"><h2>ITMS exports</h2><button class="btn primary sm" id="rkUpBtn" type="button">Upload ITMS exports</button></div>
+        <div class="card-head"><h2>ITMS exports <span class="rk-age" id="rkAge" hidden></span></h2><button class="btn primary sm" id="rkUpBtn" type="button">Upload ITMS exports</button></div>
         <input type="file" id="rkFile" accept=".xlsx,.csv" multiple hidden>
         <ul class="rk-status" id="rkStatus"></ul>
         <p class="part-note">Export <b>In delivery</b> and <b>Delivered</b> from ITMS and upload both (you can pick them together, or drop them here). Upload fresh ones whenever you want an update. Everyone signed in sees the result.</p>
       </section>
       <section class="rk-hero card" id="rkHero" hidden></section>
+      <section class="card" id="rkAgCard" hidden>
+        <div class="card-head"><h2>Agencies</h2><span class="muted rk-key">Send each agency its own update</span></div>
+        <div id="rkAgencies"></div>
+      </section>
       <section class="card">
         <div class="card-head"><h2>Drivers</h2><span class="muted rk-key">Worst first · tap a driver for more</span></div>
+        <p class="part-note rk-explain"><b>Pace</b> is stops delivered per hour since the driver's first drop, not counting breaks (each 30 min stopped counts as one break). <b>Finish</b> is when they'll reach their last stop at that pace. A <b>*</b> means it's still an early guess: under 12 stops done, so it's blended with a planned 5 minutes a stop.</p>
         <div class="rk-list" id="rkList"></div>
         <div id="rkLog"></div>
       </section>
@@ -3963,8 +3968,11 @@ const RISK = (() => {
         const e = evs[evs.length - 1];
         if (e && e.pc === x.pc && x.t - e.t <= 5 * 60000) e.t = x.t; else evs.push({ pc: x.pc, t: x.t });
       });
-      const gaps = []; let breaks = 0;
-      for (let i = 1; i < evs.length; i++){ const g = (evs[i].t - evs[i - 1].t) / 60000; if (g >= 25) breaks++; else gaps.push(g); }
+      const gaps = []; let breaks = 0, breakMin = 0;
+      for (let i = 1; i < evs.length; i++){
+        const g = (evs[i].t - evs[i - 1].t) / 60000;
+        if (g >= 30){ breaks += Math.floor(g / 30); breakMin += g; } else gaps.push(g);
+      }
       const perStop = gaps.length >= 3 ? gaps.reduce((a, g) => a + g, 0) / gaps.length : null;
       const longest = gaps.length ? Math.max(...gaps) : null;
       const recentN = dOk ? evs.filter(e => e.t > D.at - 3600000).length : 0;
@@ -3973,7 +3981,8 @@ const RISK = (() => {
       const planSec = stopsL.size ? [...stopsL].reduce((a, [pc, n]) => a + planSecFor(distOf(pc), n), 0) / stopsL.size : 300;
       const planRate = 3600 / planSec;
       let obs = null;
-      if (first && doneStops.size >= 3 && D.at - first >= 15 * 60000) obs = doneStops.size / ((D.at - first) / 3600000);
+      const working = first ? (D.at - first) / 60000 - breakMin : 0;          // minutes on the road since the first drop, less breaks
+      if (first && doneStops.size >= 3 && working >= 15) obs = doneStops.size / (working / 60);
       const w = obs ? Math.min(1, doneStops.size / 12) : 0;
       const rate = obs ? w * obs + (1 - w) * planRate : planRate;
       const from = done.length ? asOf : Math.max(asOf, (I.out || asOf) + OUT_DRIVE);
@@ -3988,7 +3997,7 @@ const RISK = (() => {
       const [first_, agencyRaw = ""] = I.name.split(" - ");
       const flags = [];
       const idle = lastX && dOk && stopsL.size ? (D.at - lastX.t) / 60000 : 0;
-      if (idle >= 40) flags.push({ k: "bad", t: `No drop for ${Math.round(idle)} min` });
+      if (idle >= 40) flags.push({ k: "bad", t: `No drop for ${Math.round(idle)} min${idle < 75 ? " (break?)" : ""}` });
       const cold = L.filter(p => p.cold).length;
       if (cold && I.out && asOf - I.out > 3 * 3600000) flags.push({ k: "warn", t: `${cold} cold chain still on board` });
       else if (cold) flags.push({ k: "", t: `${cold} cold chain` });
@@ -4005,7 +4014,7 @@ const RISK = (() => {
         route: route ? route[0] : null, out: I.out, left: L, stops: stopsL, parcels: L.length,
         doneStops: doneStops.size, doneParcels: done.filter(x => !x.failed).length, last: lastX, rate, obs, planRate,
         finish, level, over: level === "bad" ? Math.ceil((finish - cut) / 3600000 * rate) + 1 : 0,
-        perStop, longest, recent, breaks, breakDue, startGap, firstDrop: first, failed, doneAll: done.length,
+        perStop, longest, recent, breaks, breakMin, breakDue, startGap, firstDrop: first, failed, doneAll: done.length, evs,
         perStopParcels: stopsL.size ? L.length / stopsL.size : 0,
         since: T.prev && T.prev.s[k] != null ? T.prev.s[k] - stopsL.size : null,
         spare: (cut - Math.max(Date.now(), finish)) / 1000, dists, flags
@@ -4013,14 +4022,31 @@ const RISK = (() => {
     });
     const rank = { bad: 0, warn: 1, good: 2, done: 3 };
     list.sort((a, b) => rank[a.level] - rank[b.level] || b.finish - a.finish);
+    // Parcels at risk: the stops that won't be reached, taking the
+    // smallest stops as the ones that get done first
     const atRisk = list.reduce((a, d) => {
       if (d.level !== "bad") return a;
-      const stops = [...d.stops.values()].sort((x, y) => x - y);              // assume the quickest stops get done first
+      const stops = [...d.stops.values()].sort((x, y) => x - y);
       return a + stops.slice(Math.max(0, stops.length - d.over)).reduce((s, n) => s + n, 0);
     }, 0);
     const deliveredN = list.reduce((a, d) => a + d.doneParcels, 0), leftN = list.reduce((a, d) => a + d.parcels, 0);
     const onTrack = deliveredN + leftN ? (deliveredN + leftN - atRisk) / (deliveredN + leftN) * 100 : null;
-    return { list, cut, asOf, dAt: dOk ? D.at : null, rescues, moved, atRisk, onTrack, deliveredN, leftN, prevAt: T.prev ? T.prev.at : null };
+    const riskParcels = d => { if (d.level !== "bad") return 0; const st = [...d.stops.values()].sort((x, y) => x - y); return st.slice(Math.max(0, st.length - d.over)).reduce((s, n) => s + n, 0); };
+    list.forEach(d => d.atRisk = riskParcels(d));
+    const byAg = new Map();
+    list.forEach(d => { const a = d.agency || "Other"; if (!byAg.has(a)) byAg.set(a, []); byAg.get(a).push(d); });
+    const agencies = [...byAg].map(([name, ds]) => {
+      const done = ds.reduce((a, d) => a + d.doneParcels, 0), left = ds.reduce((a, d) => a + d.parcels, 0), risk = ds.reduce((a, d) => a + d.atRisk, 0);
+      const doneStops = ds.reduce((a, d) => a + d.doneStops, 0);
+      const hours = ds.reduce((a, d) => a + (d.firstDrop && dOk ? Math.max(0, (D.at - d.firstDrop) / 60000 - d.breakMin) / 60 : 0), 0);
+      const ps = ds.filter(d => d.perStop != null);
+      const fails = ds.reduce((a, d) => a + d.failed, 0), all = ds.reduce((a, d) => a + d.doneAll, 0);
+      return { name, ds, drivers: ds.length, late: ds.filter(d => d.level === "bad").length, tight: ds.filter(d => d.level === "warn").length,
+        stops: ds.reduce((a, d) => a + d.stops.size, 0), left, done, risk,
+        pace: hours >= .25 ? doneStops / hours : null, perStop: ps.length ? ps.reduce((a, d) => a + d.perStop, 0) / ps.length : null,
+        failPct: all ? fails / all * 100 : null, onTrack: done + left ? (done + left - risk) / (done + left) * 100 : null };
+    }).sort((a, b) => b.risk - a.risk || b.late - a.late || a.name.localeCompare(b.name));
+    return { list, cut, asOf, dAt: dOk ? D.at : null, rescues, moved, atRisk, onTrack, deliveredN, leftN, agencies, prevAt: T.prev ? T.prev.at : null };
   }
 
   /* ---------- where people are ----------
@@ -4106,6 +4132,72 @@ const RISK = (() => {
     rescue = null; render();
   }
 
+
+  /* Stops per half hour. One series, one colour; a bar's number shows on
+     hover (desktop) or tap (phone), and the busiest bar is labelled. */
+  function halfHours(evs, endAt){
+    if (!evs.length) return [];
+    const slot = 30 * 60000;
+    const start = Math.floor(Math.min(...evs.map(e => e.t)) / slot) * slot;
+    const end = Math.max(endAt || 0, ...evs.map(e => e.t));
+    const out = [];
+    for (let t = start; t <= end; t += slot) out.push({ t, n: 0 });
+    evs.forEach(e => { const i = Math.floor((e.t - start) / slot); if (out[i]) out[i].n++; });
+    return out;
+  }
+  function chartSvg(b, label){
+    if (b.length < 2) return "";
+    const H = 96, top = 14, base = H - 18, gap = 2;
+    const bw = Math.max(6, Math.min(26, (320 - gap * (b.length - 1)) / b.length));   // thin bars, never stretched
+    const W = b.length * bw + (b.length - 1) * gap;
+    const max = Math.max(1, ...b.map(x => x.n));
+    const peak = b.reduce((a, x) => x.n > a.n ? x : a, b[0]);
+    const bars = b.map((x, i) => {
+      const h = x.n ? Math.max(3, (base - top) * x.n / max) : 0, X = i * (bw + gap), r = Math.min(4, bw / 2, h);
+      const tip = `${hm(x.t)}–${hm(x.t + 30 * 60000)} · ${plural(x.n, "stop", "stops")}`;
+      const path = h ? `<path class="rk-bar-f" d="M${X},${base} v${-(h - r)} q0,${-r} ${r},${-r} h${bw - 2 * r} q${r},0 ${r},${r} v${h - r} z"/>` : "";
+      const tick = new Date(x.t).getMinutes() === 0 ? `<text class="rk-ax" x="${X + bw / 2}" y="${H - 4}" text-anchor="middle">${String(new Date(x.t).getHours()).padStart(2, "0")}</text>` : "";
+      const lab = x === peak && x.n ? `<text class="rk-val" x="${X + bw / 2}" y="${base - h - 4}" text-anchor="middle">${x.n}</text>` : "";
+      return `<g class="rk-bar-g" data-tip="${tip}">${path}<rect class="rk-hit" x="${X - gap / 2}" y="0" width="${bw + gap}" height="${base}"><title>${tip}</title></rect>${lab}${tick}</g>`;
+    }).join("");
+    return `<figure class="rk-chart"><figcaption><b>${label}</b><span class="rk-chart-cap">Tap a bar for its number</span></figcaption>
+      <svg viewBox="0 0 ${W} ${H}" width="${W * 1.4}" height="${H * 1.4}" role="img" aria-label="${label}"><line class="rk-base" x1="0" x2="${W}" y1="${base + .5}" y2="${base + .5}"/>${bars}</svg></figure>`;
+  }
+
+  /* What gets sent to an agency (or everyone): who's late, who's tight,
+     what's flagged, and how much is at risk. */
+  function riskText(R, ag){
+    const ds = ag ? ag.ds : R.list, name = ag ? ag.name : "All agencies";
+    const risk = ds.reduce((a, d) => a + d.atRisk, 0), done = ds.reduce((a, d) => a + d.doneParcels, 0), left = ds.reduce((a, d) => a + d.parcels, 0);
+    const on = done + left ? (done + left - risk) / (done + left) * 100 : 100;
+    const line = d => `- ${d.short}${d.route ? ` (route ${d.route})` : ""}: ${plural(d.stops.size, "stop", "stops")} left, done ~${hm(d.finish)}${d.over ? `, about ${d.over} won't make it` : ""}`;
+    const late = ds.filter(d => d.level === "bad"), tight = ds.filter(d => d.level === "warn");
+    const flagged = ds.filter(d => d.flags.some(f => f.k === "bad" || f.k === "warn") && d.level !== "done");
+    const out = [`${name} · risk update ${hm(Date.now())}`, `ITMS export from ${hm(R.asOf)} · cut-off ${T.cutoff}`, "",
+      `${late.length} late, ${tight.length} tight of ${plural(ds.length, "driver", "drivers")}`,
+      `${plural(risk, "parcel", "parcels")} at risk · ${on.toFixed(1)}% on track`];
+    if (late.length) out.push("", "Late:", ...late.map(line));
+    if (tight.length) out.push("", "Tight:", ...tight.map(line));
+    if (flagged.length) out.push("", "Flags:", ...flagged.map(d => `- ${d.short}: ${d.flags.filter(f => f.k === "bad" || f.k === "warn").map(f => f.t).join(", ")}`));
+    if (!late.length && !tight.length && !flagged.length) out.push("", "Everyone is on track.");
+    return out.join("\n");
+  }
+  function agencyTable(R){
+    const row = a => `<tr>
+        <th scope="row">${esc(a.name)}<small>${plural(a.drivers, "driver", "drivers")}</small></th>
+        <td>${a.late ? `<span class="rk-badge bad">${a.late} late</span>` : ""}${a.tight ? `<span class="rk-badge warn">${a.tight} tight</span>` : ""}${!a.late && !a.tight ? `<span class="rk-badge good">On time</span>` : ""}</td>
+        <td class="num">${a.stops}<small>stops left</small></td>
+        <td class="num ${a.risk ? "bad" : ""}">${a.risk}<small>at risk</small></td>
+        <td class="num">${a.onTrack != null ? a.onTrack.toFixed(1) + "%" : "–"}<small>on track</small></td>
+        <td class="num">${a.pace != null ? a.pace.toFixed(0) + "/hr" : "–"}<small>pace</small></td>
+        <td class="num">${a.perStop != null ? a.perStop.toFixed(1) + "m" : "–"}<small>per stop</small></td>
+        <td class="num">${a.failPct != null ? a.failPct.toFixed(1) + "%" : "–"}<small>not deliv.</small></td>
+        <td class="rk-ag-btns"><button class="btn secondary sm" type="button" data-rkag="${esc(a.name)}" data-how="wa">Send</button><button class="btn secondary sm" type="button" data-rkag="${esc(a.name)}" data-how="copy">Copy</button></td>
+      </tr>`;
+    return `<div class="rk-ag-wrap"><table class="rk-ag"><tbody>${R.agencies.map(row).join("")}</tbody></table></div>
+      <div class="rk-ag-all"><span class="muted">Everyone in one message</span><button class="btn secondary sm" type="button" data-rkag="*" data-how="wa">Send</button><button class="btn secondary sm" type="button" data-rkag="*" data-how="copy">Copy</button></div>`;
+  }
+
   /* ---------- drawing ---------- */
   const lvlWord = { bad: "Late", warn: "Tight", good: "On time", done: "Done" };
   const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)}h ${m % 60}m ago`; };
@@ -4124,7 +4216,14 @@ const RISK = (() => {
     else st.push(`No delivered export yet. Add it to get each driver's real pace.`);
     $("rkStatus").innerHTML = st.map(s => `<li>${s}</li>`).join("") +
       (T && Date.now() - T.at > 60 * 60000 && T.day === today() ? `<li class="bad">This is over an hour old. Export a fresh one from ITMS.</li>` : "");
-    if (!R){ $("rkHero").hidden = true; $("rkList").innerHTML = `<p class="rp-alert info">Export <b>In delivery</b> and <b>Delivered</b> from ITMS and upload them here. You can pick both at once.</p>`; $("rkLog").innerHTML = ""; return; }
+    // How old the numbers are, always in view: green under 30 min, amber to an hour, red after
+    const age = $("rkAge");
+    if (T){
+      const m = Math.max(0, Math.round((Date.now() - T.at) / 60000));
+      age.hidden = false; age.dataset.kind = m < 30 ? "good" : m < 60 ? "warn" : "bad";
+      age.textContent = m < 1 ? "Export just now" : m < 60 ? `Export ${m} min old` : `Export ${Math.floor(m / 60)}h ${m % 60}m old`;
+    } else age.hidden = true;
+    if (!R){ $("rkAgCard").hidden = true; $("rkHero").hidden = true; $("rkList").innerHTML = `<p class="rp-alert info">Export <b>In delivery</b> and <b>Delivered</b> from ITMS and upload them here. You can pick both at once.</p>`; $("rkLog").innerHTML = ""; return; }
 
     const n = l => R.list.filter(d => d.level === l).length;
     const active = R.list.filter(d => d.level !== "done");
@@ -4136,7 +4235,10 @@ const RISK = (() => {
       <div class="rk-big good"><span>On time</span><b class="num">${n("good")}</b></div>
       <div class="rk-mini ${R.atRisk ? "bad" : ""}"><span>Parcels at risk</span><b class="num">${R.atRisk.toLocaleString()}</b><small>won't make the cut-off</small></div>
       <div class="rk-mini"><span>On track by cut-off</span><b class="num">${R.onTrack != null ? R.onTrack.toFixed(1) + "%" : "–"}</b><small>${R.deliveredN.toLocaleString()} done · ${R.leftN.toLocaleString()} left</small></div>
-      <div class="rk-mini"><span>Last back by</span><b class="num">${latest ? hm(latest.finish) : "–"}</b><small>cut-off ${T.cutoff}${latest ? ` · ${esc(latest.first)}` : ""}</small></div>`;
+      <div class="rk-mini"><span>Last back by</span><b class="num">${latest ? hm(latest.finish) : "–"}</b><small>cut-off ${T.cutoff}${latest ? ` · ${esc(latest.first)}` : ""}</small></div>
+      ${R.dAt ? `<div class="rk-hero-chart">${chartSvg(halfHours(R.list.flatMap(d => d.evs), R.dAt), "Stops delivered per half hour, all drivers")}</div>` : ""}`;
+    $("rkAgCard").hidden = !R.agencies.length;
+    $("rkAgencies").innerHTML = agencyTable(R);
 
     $("rkList").innerHTML = R.list.map(d => {
       const total = d.doneStops + d.stops.size;
@@ -4164,10 +4266,11 @@ const RISK = (() => {
           ${stat("First drop", d.firstDrop ? `${hm(d.firstDrop)}${d.startGap != null ? ` <small>(+${mins(d.startGap * 60)})</small>` : ""}` : "")}
           ${stat("Last drop", d.last ? `${hm(d.last.t)} <small>${esc(d.last.pc)}</small>` : "")}
           ${stat("Longest stop", d.longest != null ? `${Math.round(d.longest)} min` : "")}
-          ${stat("Breaks", d.doneAll ? (d.breaks ? d.breaks : d.breakDue ? "none yet (30 min allowed)" : "none") : "")}
+          ${stat("Breaks", d.doneAll ? (d.breaks ? `${d.breaks} <small>(${Math.round(d.breakMin)} min)</small>` : d.breakDue ? "none yet <small>(30 min allowed)</small>" : "none") : "")}
           ${stat("Not delivered", d.doneAll ? `${d.failed} <small>(${Math.round(d.failed / d.doneAll * 100)}%)</small>` : "")}
           ${stat(`Done since ${R.prevAt ? hm(R.prevAt) : ""}`, d.since != null ? plural(Math.max(0, d.since), "stop", "stops") : "")}
         </div>
+        ${chartSvg(halfHours(d.evs, R.dAt), "Stops per half hour")}
         <p>${d.doneStops} of ${total} stops done.</p>
         <p>${d.over ? `About <b>${d.over}</b> stops won't make the ${T.cutoff} cut-off at this pace.` : d.level === "done" ? "Nothing left in delivery." : `About ${mins(d.spare)} to spare before the ${T.cutoff} cut-off.`}
           ${d.obs && d.doneStops >= 12 ? `Pace is from their drops since ${hm(d.firstDrop)}.` : d.doneStops ? `Pace blends their first ${plural(d.doneStops, "stop", "stops")} with the planned rate (marked *).` : "Pace is the planned rate until the delivered export shows some drops."}${d.breakDue ? " The finish time allows for a 30 min break." : ""}</p>
@@ -4244,6 +4347,16 @@ const RISK = (() => {
       const text = rescueText(mg.dataset.rkmsg, x, c, rescue.pcs);
       if (mg.dataset.how === "wa") rpSendWhatsApp(text);
       else if (await copyText(text)) toast("Message copied"); else toast("Couldn't copy. Your browser blocked it", "bad");
+      return;
+    }
+    const bar = t.closest(".rk-bar-g");
+    if (bar){ const fig = bar.closest(".rk-chart"); fig.querySelectorAll(".rk-bar-g.on").forEach(x => x.classList.remove("on")); bar.classList.add("on"); fig.querySelector(".rk-chart-cap").textContent = bar.dataset.tip; e.stopPropagation(); return; }
+    const ag = t.closest("[data-rkag]");
+    if (ag){
+      const r = R(); if (!r) return;
+      const text = riskText(r, ag.dataset.rkag === "*" ? null : r.agencies.find(a => a.name === ag.dataset.rkag));
+      if (ag.dataset.how === "wa") rpSendWhatsApp(text);
+      else if (await copyText(text)) toast("Risk update copied"); else toast("Couldn't copy. Your browser blocked it", "bad");
       return;
     }
     const op = t.closest("[data-rkopen]");
