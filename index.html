@@ -390,6 +390,7 @@
           <div id="mapPick" class="map-pick" hidden></div>
           <div id="mapMissing" hidden></div>
           <div id="mapParts" hidden></div>
+          <div id="mapRisk" class="map-risk" hidden></div>
         </div>
       </section>
     </main>
@@ -1056,10 +1057,14 @@ function rtApply(data, first){
     const a = data.sent.map(Number).sort((x, y) => x - y).join(), b = local.sent.sort((x, y) => x - y).join();
     if (!rtDirty.has("sent") && a !== b){ rpSent.clear(); data.sent.forEach(n => rpSent.add(Number(n))); redraw = true; }
   } else if (first && local.sent.length) rtDirty.add("sent");
+  local.risk = MAP.shared().risk;
+  const riskEmpty = r => !r || (!Object.keys(r.d || {}).length && !(r.rescues || []).length && !Object.values(r.depart || {}).some(Boolean));
   ["splits", "moves"].forEach(k => { if (!(data && data[k] && typeof data[k] === "object") && first && !empty(local[k])) rtDirty.add(k); });
+  if (!(data && data.risk) && first && !riskEmpty(local.risk)) rtDirty.add("risk");
   const sp = data && data.splits && !rtDirty.has("splits") ? data.splits : null;
   const mv = data && data.moves && !rtDirty.has("moves") ? data.moves : null;
-  if ((sp || mv) && MAP.applyShared(sp, mv)) redraw = true;
+  const rs = data && data.risk && !rtDirty.has("risk") ? data.risk : null;
+  if ((sp || mv || rs) && MAP.applyShared(sp, mv, rs)) redraw = true;
   if (rtDirty.size) rtQueue();
   if (redraw) renderRoutes();
   if (textChanged) MAP.refresh();
@@ -2384,7 +2389,7 @@ $("rpProcess").addEventListener("click", () => {
   const before = day.parcelText;
   day.parcelText = t; rpCompute();
   if (!rpS){ day.parcelText = before; rpCompute(); return toast("No parcels found. Check what was pasted.", "bad"); }
-  day.open = {}; rpSent.clear(); rpEditing = false; rpChanged(); MAP.refresh(); rtQueue("parcelText", "sent");
+  day.open = {}; rpSent.clear(); rpEditing = false; rpChanged(); MAP.resetRisk(); MAP.refresh(); rtQueue("parcelText", "sent");
   toast(`${plural(rpS.totalParcels, "parcel", "parcels")} across ${plural(rpS.totalDrops, "drop", "drops")}`);
 });
 $("rpReplace").addEventListener("click", () => { rpEditing = true; $("rpParcels").value = ""; renderRoutes(); $("rpParcels").focus(); });
@@ -2442,7 +2447,7 @@ $("rpEtaRefresh").addEventListener("click", () => {
 $("rpNewDay").addEventListener("click", () => {
   if (!confirm("Start a new day? This clears today's forecast.")) return;
   day = { parcelText: "", open: {} }; rpSent.clear();
-  $("rpParcels").value = ""; rpEditing = false; rpCompute(); rpChanged(); MAP.refresh(); rtQueue("parcelText", "sent");
+  $("rpParcels").value = ""; rpEditing = false; rpCompute(); rpChanged(); MAP.resetRisk(); MAP.refresh(); rtQueue("parcelText", "sent");
 });
 
 /* ---------- display card to screenshot for the group ---------- */
@@ -2663,7 +2668,7 @@ const MAP = (() => {
       const h = Math.floor(m / 60); const r = m % 60;
       return r ? `${h}h ${r}m ago` : `${h}h ago`;
     }
-    return { getKey, getDepot, flowTile, incidentTile, eta, fmt, ago, cacheClear };
+    return { getKey, getDepot, flowTile, incidentTile, eta, fmt, ago, cacheClear, serviceSecFor };
   })();
 
   const TRAFFIC_KEY = "routeTrafficOn";
@@ -3150,13 +3155,14 @@ const MAP = (() => {
     if (on){ map.dragging.disable(); } else { map.dragging.enable(); bandFrom = null; $("mapBand").hidden = true; }
     $("mapBox").classList.toggle("boxing", on);
     editBar();
+    if (rk) rkPanel();
   }
   function bandAt(e){
     const r = $("mapBox").getBoundingClientRect();
     return L.point(Math.min(Math.max(e.clientX - r.left, 0), r.width), Math.min(Math.max(e.clientY - r.top, 0), r.height));
   }
   function bandStart(e){
-    if (!boxing || !editing) return;
+    if (!boxing || !(editing || rk)) return;
     e.preventDefault(); e.stopPropagation();
     bandFrom = bandAt(e);
     const b = $("mapBand");
@@ -3180,6 +3186,10 @@ const MAP = (() => {
     const y1 = Math.min(from.y, to.y), y2 = Math.max(from.y, to.y);
     setBoxing(false);
     if (x2 - x1 < 6 && y2 - y1 < 6) return;                 // a tap, not a box
+    if (rk){
+      const hit = rkEligible().filter(d => { const q = map.latLngToContainerPoint(d.at); return q.x >= x1 && q.x <= x2 && q.y >= y1 && q.y <= y2; });
+      rkBoxed(hit); return;
+    }
     const inSplit = new Set(parts ? parts.flatMap(pt => pt.items) : []);
     let added = 0;
     marks.forEach(m => {
@@ -3203,6 +3213,7 @@ const MAP = (() => {
   }
 
   function paint(){
+    if (rk){ rkPaint(); return; }
     const c = ink();
     const most = drops.reduce((a, d) => Math.max(a, d.parcels), 0) || 1;
     const partOf = new Map();
@@ -3406,7 +3417,7 @@ const MAP = (() => {
     });
 
     parts = currentSplit();
-    paint(); chips(); splitTable(); editBar(); pickPanel(); renderEtas();
+    paint(); chips(); splitTable(); editBar(); pickPanel(); renderEtas(); rkPanel();
     if (editing) setEditing(true);
     if (marks.length){
       if (marks.length === 1) map.setView(marks[0].getLatLng(), 14);
@@ -3423,8 +3434,8 @@ const MAP = (() => {
   function reflow(){
     parts = currentSplit();
     if (!parts && editing) setEditing(false);
-    paint(); chips(); splitTable(); editBar(); pickPanel(); renderEtas();
-    if (parts && map){
+    paint(); chips(); splitTable(); editBar(); pickPanel(); renderEtas(); rkPanel();
+    if (parts && map && !rk){
       const pts = parts.flatMap(pt => pt.items).map(d => d.at);
       if (pts.length > 1) map.fitBounds(L.latLngBounds(pts).pad(0.15));
     }
@@ -3529,6 +3540,397 @@ const MAP = (() => {
       cur.innerHTML = `~ <b>${TOMTOM.fmt(got.totalSec)}</b> <small>${got.depot ? "depot to depot, with traffic" : "with traffic"} · ${TOMTOM.ago(got.fetchedAt)}</small>`;
     });
   }
+
+
+  /* ---------- risk and rescue ----------
+     ITMS has the live picture; this side only knows the morning routes. So
+     at a check you mark on this map which stops a driver still has to do
+     (ITMS colours the done ones), and where they are if you like. The pace
+     since the vans left gives a finish time against the cut-off. A rescue
+     hands the stops nearest a driver with time to spare over to them, and
+     writes both WhatsApp messages. Everything here is shared live. */
+  const CUTOFF = { AM: "15:00", PM: "22:00" };
+  const DEPOT_OUT = 20 * 60;          // depot to first stop, seconds
+  const HOP = 60;                     // driving between neighbouring stops, seconds
+  const CITY_KMH = 20;                // a rescuer's drive across town
+  let risk = { depart: {}, d: {}, rescues: [] };
+  let rk = null;                      // null, or what the risk panel is doing right now
+  let rkShiftPick = null, rkPins = [];
+  const rkShift = () => rkShiftPick || shift;
+  const hm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+  const todayAt = v => { if (!/^\d{1,2}:\d{2}$/.test(v || "")) return null; const [h, m] = v.split(":").map(Number); const d = new Date(); d.setHours(h, m, 0, 0); return d.getTime(); };
+  const km = (a, b) => { const r = Math.PI / 180, dl = (b[0] - a[0]) * r, dn = (b[1] - a[1]) * r;
+    const x = Math.sin(dl / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dn / 2) ** 2; return 12742 * Math.asin(Math.sqrt(x)); };
+  const mid = items => items.length ? [items.reduce((a, d) => a + d.at[0], 0) / items.length, items.reduce((a, d) => a + d.at[1], 0) / items.length] : null;
+  const sumP = items => items.reduce((a, d) => a + d.parcels, 0);
+  const mins = sec => { const m = Math.round(Math.abs(sec) / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${m % 60}m`; };
+  function writeRisk(){ rtQueue("risk"); }
+  function keyIndex(){ const m = new Map(); marks.forEach(x => m.set(x.__drop.key, x.__drop)); return m; }
+  const rec = id => risk.d[id] || (risk.d[id] = {});
+
+  function drivers(){
+    if (!marks.length || !RPC) return [];
+    const out = [];
+    RPC.routes.forEach(r => {
+      const items = marks.map(m => m.__drop).filter(d => d.route === r.num);
+      if (!items.length) return;
+      const p = splits[r.num] > 1 ? buildParts(r.num, splits[r.num]) : null;
+      if (p) p.forEach(pt => out.push({ id: r.num + pt.letter, num: r.num, letter: pt.letter, tone: pt.tone, items: pt.items.slice() }));
+      else out.push({ id: String(r.num), num: r.num, letter: null, tone: 0, items });
+    });
+    return out;
+  }
+  const dName = dv => `Route ${dv.num}${dv.letter ? " " + dv.letter : ""}`;
+  const planSec = items => items.length ? items.reduce((a, d) => a + TOMTOM.serviceSecFor(d) + HOP, 0) / items.length : 300;
+
+  // Everything this driver could still be doing: their own stops, less any
+  // handed to a rescuer, plus any they took over from someone else.
+  function eligible(dv){
+    const r = risk.d[dv.id] || {}, idx = keyIndex();
+    const gone = new Set(r.gone || []);
+    const set = new Set(dv.items.filter(d => !gone.has(d.key)));
+    [...(r.extra || []), ...(r.left || [])].forEach(k => { const d = idx.get(k); if (d && !gone.has(k)) set.add(d); });
+    return [...set];
+  }
+
+  function assess(dv){
+    const cut = todayAt(CUTOFF[rkShift()]);
+    const dep = todayAt((risk.depart || {})[rkShift()]);
+    const r = risk.d[dv.id] || {}, idx = keyIndex();
+    const N = dv.items.length, plan = planSec(dv.items);
+    const a = { dv, N, cut, plan, checked: !!r.at, at: r.at || null };
+    const extra = (r.extra || []).map(k => idx.get(k)).filter(Boolean);
+    if (r.at){
+      a.left = (r.left || []).map(k => idx.get(k)).filter(Boolean).concat(extra);
+      const own = new Set(dv.items);
+      const done = N - a.left.filter(d => own.has(d)).length - (r.gone || []).length;
+      const run = dep ? (r.at - dep) / 1000 - DEPOT_OUT : 0;
+      if (dep && done >= 3 && run > 0){ a.sec = run / done; a.src = "pace"; }
+      else { a.sec = plan; a.src = "plan"; }
+      a.finish = r.at + a.left.length * a.sec * 1000;
+    } else {
+      const gone = new Set(r.gone || []);
+      a.left = dv.items.filter(d => !gone.has(d.key)).concat(extra);
+      a.sec = plan; a.src = "plan";
+      a.finish = dep ? dep + (DEPOT_OUT + a.left.length * plan) * 1000 : null;
+    }
+    a.pos = r.pos || mid(a.left) || mid(dv.items);
+    a.leftParcels = sumP(a.left);
+    if (a.finish == null) a.level = "unknown";
+    else if (a.finish > cut) a.level = "bad";
+    else if (a.finish > cut - 30 * 60000) a.level = "warn";
+    else a.level = "good";
+    a.over = a.finish && a.finish > cut ? Math.ceil((a.finish - cut) / 1000 / a.sec) + 2 : 0;
+    a.spare = a.finish != null ? (cut - Math.max(Date.now(), a.finish)) / 1000 : null;   // time left from now, or from when they finish
+    return a;
+  }
+
+  // Who could help: time to spare before the cut-off, less the drive over.
+  function candidates(x){
+    const area = mid(x.left) || x.pos, per = planSec(x.left);
+    return drivers().filter(dv => dv.id !== x.dv.id).map(dv => {
+      const a = assess(dv);
+      if (a.finish == null || !a.pos) return null;
+      const dist = km(a.pos, area), travel = dist / CITY_KMH * 3600;
+      const cap = Math.floor((a.spare - travel - 10 * 60) / per);
+      return { a, dist, cap };
+    }).filter(c => c && c.cap > 0).sort((p, q) => q.cap - p.cap || p.dist - q.dist).slice(0, 6);
+  }
+  // The stops nearest the rescuer, and furthest from the driver if we know where they are
+  function chooseHand(x, c, k){
+    const xp = (risk.d[x.dv.id] || {}).pos || null;
+    return x.left.map(d => ({ d, s: km(d.at, c.a.pos) - (xp ? km(d.at, xp) : 0) }))
+      .sort((p, q) => p.s - q.s).slice(0, k).map(o => o.d);
+  }
+
+  const lvlWord = { bad: "Late", warn: "Tight", good: "On time", unknown: "" };
+  function rkBoard(){
+    const sh = rkShift(), dep = (risk.depart || {})[sh] || "";
+    const list = drivers().map(assess);
+    const rank = { bad: 0, warn: 1, good: 2, unknown: 3 };
+    list.sort((p, q) => (p.checked === q.checked ? 0 : p.checked ? -1 : 1) || rank[p.level] - rank[q.level] || (q.finish || 0) - (p.finish || 0));
+    const row = a => {
+      const what = a.checked
+        ? `${a.left.length} of ${a.N} stops left · ${plural(a.leftParcels, "parcel", "parcels")} · checked ${hm(a.at)}${a.src === "pace" ? ` · ${(3600 / a.sec).toFixed(0)} stops/hr` : ""}`
+        : `${a.N} stops · not checked`;
+      const fin = a.finish ? `<span class="rk-fin${a.checked ? "" : " muted"}">${a.checked ? "done" : "plan"} ~${hm(a.finish)}</span>` : "";
+      const badge = a.checked && a.level !== "unknown" ? `<span class="rk-badge ${a.level}">${lvlWord[a.level]}</span>` : "";
+      const res = a.checked && (a.level === "bad" || a.level === "warn") ? `<button class="btn primary sm" type="button" data-rkrescue="${a.dv.id}">Rescue</button>` : "";
+      return `<div class="rk-row ${a.checked ? a.level : "quiet"}">
+        <div class="rk-t"><b>${esc(dName(a.dv))}</b><span>${what}</span></div>
+        ${fin}${badge}
+        <button class="btn secondary sm" type="button" data-rkcheck="${a.dv.id}">${a.checked ? "Re-check" : "Check"}</button>${res}
+      </div>`;
+    };
+    const resc = (risk.rescues || []).slice(-6).reverse().map(x =>
+      `<li><b>${hm(x.at)}</b> ${esc(x.toName)} took ${plural(x.keys.length, "stop", "stops")} (${plural(x.parcels, "parcel", "parcels")}) from ${esc(x.fromName)}</li>`).join("");
+    return `<div class="rk-head">
+        <p class="op-label">Risk and rescue</p>
+        <div class="seg sm" role="radiogroup" aria-label="Which shift">
+          ${["AM", "PM"].map(v => `<button type="button" role="radio" aria-checked="${v === sh}" data-rkshift="${v}">${v}</button>`).join("")}
+        </div>
+        <label class="rk-dep">Vans left <input type="time" id="rkDepart" value="${esc(dep)}"></label>
+        <span class="rk-cut">Cut-off ${CUTOFF[sh]}</span>
+      </div>
+      ${dep ? "" : `<p class="part-note">Put in when the vans left so finish times can be worked out from each driver's pace.</p>`}
+      <p class="part-note">When a driver looks slow in ITMS, press Check and mark the stops they still have to do.</p>
+      <div class="rk-list">${list.map(row).join("") || `<p class="part-note">Load the forecast and show the map first.</p>`}</div>
+      ${resc ? `<p class="op-label">Rescues today</p><ul class="rk-log">${resc}</ul>` : ""}
+      ${Object.keys(risk.d || {}).length || (risk.rescues || []).length ? `<button class="link quiet" type="button" data-rk="clearall">Clear all checks and rescues</button>` : ""}`;
+  }
+
+  function rkCheckPanel(){
+    const dv = rk.dv, el = rkEligible(), left = el.filter(d => rk.left.has(d));
+    return `<p class="op-label">Check ${esc(dName(dv))}</p>
+      <p class="part-note">Look at ITMS and mark what this driver still has to do. Tap a stop to switch it between done and still to do, or draw a box round a group.</p>
+      <div class="rk-count"><b>${left.length}</b> of ${el.length} stops still to do · ${plural(sumP(left), "parcel", "parcels")}</div>
+      <p class="map-legend"><span class="map-key"><i class="map-dot" style="background:${ink().on}"></i>Still to do</span><span class="map-key"><i class="map-dot" style="background:${ink().faint};opacity:.5"></i>Done</span></p>
+      <div class="edit-row">
+        <span class="map-split-l">Box marks</span>
+        <div class="seg sm" role="radiogroup">
+          <button type="button" role="radio" aria-checked="${rk.boxAs === "left"}" data-rkbox="left">Still to do</button>
+          <button type="button" role="radio" aria-checked="${rk.boxAs === "done"}" data-rkbox="done">Done</button>
+        </div>
+        <button class="btn ${boxing ? "primary" : "secondary"} sm" type="button" data-rk="box">${boxing ? "Drawing a box…" : "Draw a box"}</button>
+      </div>
+      <div class="edit-row">
+        <button class="btn secondary sm" type="button" data-rk="allleft">All still to do</button>
+        <button class="btn secondary sm" type="button" data-rk="alldone">All done</button>
+        <button class="btn ${rk.setPos ? "primary" : "secondary"} sm" type="button" data-rk="pos">${rk.setPos ? "Tap the map where they are…" : rk.pos ? "Move driver's position" : "Mark where they are"}</button>
+      </div>
+      <div class="edit-row">
+        <button class="btn secondary sm" type="button" data-rk="cancel">Cancel</button>
+        <button class="btn primary sm" type="button" data-rk="save">Save check</button>
+      </div>`;
+  }
+
+  function rkRescuePanel(){
+    const x = assess(rk.dv);
+    const late = x.finish - x.cut;
+    let html = `<p class="op-label">Rescue ${esc(dName(rk.dv))}</p>
+      <p class="rk-sum">${x.left.length} stops left, done about <b>${hm(x.finish)}</b>, ${late > 0 ? `${mins(late / 1000)} after` : `${mins(-late / 1000)} before`} the ${CUTOFF[rkShift()]} cut-off.${x.over ? ` About <b>${x.over}</b> stops need to go to someone else.` : ""}</p>`;
+    const cs = candidates(x);
+    if (!cs.length){
+      return html + `<p class="part-note">Nobody has time to spare from what's known. Check a few drivers who look ahead in ITMS, then try again.</p>
+        <div class="edit-row"><button class="btn secondary sm" type="button" data-rk="cancel">Back</button></div>`;
+    }
+    html += `<p class="op-label">Who could help</p><div class="rk-cands">` + cs.map(c => `
+      <button type="button" class="rk-cand${rk.to === c.a.dv.id ? " on" : ""}" data-rkcand="${c.a.dv.id}">
+        <b>${esc(dName(c.a.dv))}</b>
+        <span>done ~${hm(c.a.finish)}${c.a.checked ? ` (checked ${hm(c.a.at)})` : " (from plan)"} · ${c.dist.toFixed(1)} km away · could take about ${c.cap}</span>
+      </button>`).join("") + `</div>`;
+    const c = cs.find(q => q.a.dv.id === rk.to);
+    if (c){
+      const hand = x.left.filter(d => rk.hand.has(d)), keep = x.left.filter(d => !rk.hand.has(d));
+      const meet = rkMeet(hand, c);
+      const keepFin = x.at + keep.length * x.sec * 1000;
+      const theirFin = c.a.finish + (c.dist / CITY_KMH * 3600 + hand.length * planSec(hand)) * 1000;
+      html += `<div class="edit-row"><span class="map-split-l">Stops to hand over</span>
+          <span class="stepper sm"><button type="button" data-rkk="-1" aria-label="One less"${hand.length <= 1 ? " disabled" : ""}>−</button><b>${hand.length}</b><button type="button" data-rkk="1" aria-label="One more"${keep.length <= 0 ? " disabled" : ""}>+</button></span></div>
+        <p class="rk-sum">${esc(dName(c.a.dv))} takes ${plural(hand.length, "stop", "stops")} · ${plural(sumP(hand), "parcel", "parcels")}${meet ? ` · meet near ${esc(meet.key)}` : ""}, done about <b class="${theirFin > x.cut ? "bad" : ""}">${hm(theirFin)}</b>.<br>
+          ${esc(dName(rk.dv))} keeps ${plural(keep.length, "stop", "stops")}, done about <b class="${keepFin > x.cut ? "bad" : ""}">${hm(keepFin)}</b>.</p>
+        <p class="map-legend"><span class="map-key"><i class="map-dot" style="background:${ink().part[1]}"></i>${esc(dName(c.a.dv))} takes</span><span class="map-key"><i class="map-dot" style="background:${ink().part[0]}"></i>${esc(dName(rk.dv))} keeps</span><span class="map-key"><i class="map-dot" style="background:${ink().part[2]};opacity:.5"></i>${esc(dName(c.a.dv))}'s own stops</span></p>
+        <p class="part-note">Tap a stop on the map to swap it between them.</p>
+        <div class="rk-msgs">
+          <div class="part"><div class="part-t"><b>Message for ${esc(dName(c.a.dv))}</b><span>Where to meet and the postcodes</span></div>
+            <button class="btn secondary sm" type="button" data-rkmsg="to" data-how="wa">Send</button><button class="btn secondary sm" type="button" data-rkmsg="to" data-how="copy">Copy</button></div>
+          <div class="part"><div class="part-t"><b>Message for ${esc(dName(rk.dv))}</b><span>What to hand over and what they keep</span></div>
+            <button class="btn secondary sm" type="button" data-rkmsg="from" data-how="wa">Send</button><button class="btn secondary sm" type="button" data-rkmsg="from" data-how="copy">Copy</button></div>
+        </div>`;
+    }
+    html += `<div class="edit-row"><button class="btn secondary sm" type="button" data-rk="cancel">Cancel</button>
+      ${c ? `<button class="btn primary sm" type="button" data-rk="log">Log rescue</button>` : ""}</div>`;
+    return html;
+  }
+
+  // Meet at the handover stop nearest the driver, so they don't double back
+  function rkMeet(hand, c){
+    if (!hand.length) return null;
+    const xp = (risk.d[rk.dv.id] || {}).pos || c.a.pos;
+    return hand.slice().sort((p, q) => km(p.at, xp) - km(q.at, xp))[0];
+  }
+  function pcList(items){
+    const by = new Map();
+    items.forEach(d => { if (!by.has(d.district)) by.set(d.district, []); by.get(d.district).push(d); });
+    return [...by].sort((a, b) => a[0].localeCompare(b[0], "en", { numeric: true }))
+      .map(([dist, ds]) => `${dist}: ${ds.map(d => d.key + (d.parcels > 1 ? ` (${d.parcels})` : "")).join(", ")}`);
+  }
+  function rkText(who){
+    const x = assess(rk.dv), toDv = drivers().find(d => d.id === rk.to);
+    const hand = x.left.filter(d => rk.hand.has(d)), keep = x.left.filter(d => !rk.hand.has(d));
+    const meet = rkMeet(hand, { a: assess(toDv) });
+    const day = prettyDate(today(), { weekday: "long", day: "numeric", month: "long" });
+    if (who === "to") return [
+      `Rescue: help ${dName(rk.dv)}`, day,
+      `${plural(hand.length, "stop", "stops")} · ${plural(sumP(hand), "parcel", "parcels")}`,
+      meet ? `Meet ${dName(rk.dv)} near ${meet.key}` : "", "", ...pcList(hand)
+    ].filter((l, i) => l !== "" || i > 2).join("\n");
+    return [
+      `${dName(rk.dv)}: help is on the way`, day,
+      `${dName(toDv)} is taking ${plural(hand.length, "stop", "stops")} (${plural(sumP(hand), "parcel", "parcels")}) off you.`,
+      meet ? `Meet them near ${meet.key} and hand these over:` : "Hand these over:", "", ...pcList(hand), "",
+      `You keep ${plural(keep.length, "stop", "stops")}.`
+    ].join("\n");
+  }
+
+  function rkEligible(){
+    if (!rk) return [];
+    if (rk.mode === "check") return eligible(rk.dv).filter(d => d.at);
+    return assess(rk.dv).left;
+  }
+  function rkPanel(){
+    const box = $("mapRisk"); if (!box) return;
+    if (!marks.length){ box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = !rk ? rkBoard() : rk.mode === "check" ? rkCheckPanel() : rkRescuePanel();
+    if (rk) $("mapEdit").hidden = true;
+  }
+  function rkPaint(){
+    const c = ink();
+    tags.forEach(t => t.remove()); tags = [];
+    rkPins.forEach(p => p.remove()); rkPins = [];
+    const mine = new Set(rkEligible());
+    let hand = new Set(), theirs = new Set(), toA = null;
+    if (rk.mode === "rescue"){
+      hand = rk.hand;
+      const toDv = rk.to && drivers().find(d => d.id === rk.to);
+      if (toDv){ toA = assess(toDv); theirs = new Set(toA.left); }
+    }
+    marks.forEach(m => {
+      const d = m.__drop;
+      let fill = c.faint, fo = .06, op = .15, w = 1;
+      if (rk.mode === "check" && mine.has(d)){ const left = rk.left.has(d); fill = left ? c.on : c.faint; fo = left ? .9 : .35; op = 1; w = 1.5; }
+      else if (rk.mode === "rescue" && mine.has(d)){ fill = hand.has(d) ? c.part[1] : c.part[0]; fo = .9; op = 1; w = 1.5; }
+      else if (theirs.has(d)){ fill = c.part[2]; fo = .35; op = .6; }
+      m.__w = w; m.__fo = fo;
+      m.setStyle({ color: op === 1 ? c.ring : fill, weight: w, opacity: op, fillColor: fill, fillOpacity: fo, dashArray: d.approx ? "2 3" : null });
+    });
+    const pin = (at, label) => rkPins.push(L.marker(at, { interactive: false, zIndexOffset: 1100,
+      icon: L.divIcon({ className: "map-van", html: `<span>${esc(label)}</span>`, iconSize: [36, 24], iconAnchor: [18, 12] }) }).addTo(map));
+    const pos = rk.mode === "check" ? rk.pos : (risk.d[rk.dv.id] || {}).pos;
+    if (pos) pin(pos, rk.dv.num + (rk.dv.letter || ""));
+    if (toA && toA.pos) pin(toA.pos, toA.dv.num + (toA.dv.letter || ""));
+  }
+  function rkFit(items){
+    const pts = items.filter(d => d.at).map(d => d.at);
+    if (map && pts.length > 1) map.fitBounds(L.latLngBounds(pts).pad(0.15));
+  }
+  function rkEnter(state){
+    if (editing) setEditing(false);
+    rk = state;
+    marks.forEach(m => m.unbindPopup());
+    if (tip && map) map.closeTooltip(tip);
+    map.off("click", rkTap); map.on("click", rkTap);
+    paint(); rkPanel();
+    $("mapRisk").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  function rkExit(){
+    rk = null; setBoxing(false);
+    rkPins.forEach(p => p.remove()); rkPins = [];
+    if (map) map.off("click", rkTap);
+    marks.forEach(m => bindPop(m, m.__drop));
+    reflow();
+  }
+  function rkTap(e){
+    if (!rk || boxing) return;
+    if (rk.mode === "check" && rk.setPos){ rk.pos = [r5(e.latlng.lat), r5(e.latlng.lng)]; rk.setPos = false; paint(); rkPanel(); return; }
+    const at = map.latLngToContainerPoint(e.latlng);
+    const near = rkEligible().map(d => ({ d, px: map.latLngToContainerPoint(d.at).distanceTo(at) }))
+      .filter(o => o.px <= 18).sort((p, q) => p.px - q.px)[0];
+    if (!near) return;
+    const set = rk.mode === "check" ? rk.left : rk.hand;
+    if (set.has(near.d)) set.delete(near.d); else set.add(near.d);
+    paint(); rkPanel();
+  }
+  function rkBoxed(hit){
+    if (rk.mode === "check") hit.forEach(d => rk.boxAs === "left" ? rk.left.add(d) : rk.left.delete(d));
+    else hit.forEach(d => rk.hand.add(d));
+    paint(); rkPanel();
+    toast(hit.length ? `${plural(hit.length, "stop", "stops")} marked` : "No stops in that box");
+  }
+  function rkStartCheck(id){
+    const dv = drivers().find(d => d.id === id); if (!dv) return;
+    const r = risk.d[id] || {}, el = eligible(dv);
+    const left = r.at ? new Set(el.filter(d => (r.left || []).includes(d.key) || (r.extra || []).includes(d.key))) : new Set(el);
+    rkEnter({ mode: "check", dv, left, boxAs: "done", setPos: false, pos: r.pos || null });
+    rkFit(el);
+  }
+  function rkStartRescue(id){
+    const dv = drivers().find(d => d.id === id); if (!dv) return;
+    rkEnter({ mode: "rescue", dv, to: null, hand: new Set() });
+    rkFit(assess(dv).left);
+  }
+  function rkAction(b){
+    const what = b.dataset.rk;
+    if (what === "cancel") return rkExit();
+    if (what === "box") return setBoxing(!boxing);
+    if (what === "clearall"){
+      if (!confirm("Clear every check and rescue for today? Everyone will see it cleared.")) return;
+      risk = { depart: risk.depart || {}, d: {}, rescues: [] }; writeRisk(); rkPanel(); return;
+    }
+    if (!rk) return;
+    if (what === "allleft"){ rkEligible().forEach(d => rk.left.add(d)); }
+    else if (what === "alldone"){ rk.left.clear(); }
+    else if (what === "pos"){ rk.setPos = !rk.setPos; }
+    else if (what === "save"){
+      const r = rec(rk.dv.id);
+      r.left = rkEligible().filter(d => rk.left.has(d)).map(d => d.key);
+      r.extra = []; r.at = Date.now(); r.pos = rk.pos || null; r.by = (profile && profile.name) || "";
+      writeRisk();
+      const name = dName(rk.dv); rkExit();
+      toast(`${name} checked`);
+      return;
+    } else if (what === "log"){
+      const x = assess(rk.dv), toDv = drivers().find(d => d.id === rk.to); if (!toDv) return;
+      const hand = x.left.filter(d => rk.hand.has(d)); if (!hand.length) return toast("Choose some stops to hand over", "bad");
+      const keys = hand.map(d => d.key);
+      const from = rec(rk.dv.id);
+      from.left = (from.left || []).filter(k => !keys.includes(k));
+      from.extra = (from.extra || []).filter(k => !keys.includes(k));
+      from.gone = [...new Set([...(from.gone || []), ...keys])];
+      const to = rec(toDv.id);
+      if (to.at) to.left = [...new Set([...(to.left || []), ...keys])];
+      else to.extra = [...new Set([...(to.extra || []), ...keys])];
+      to.gone = (to.gone || []).filter(k => !keys.includes(k));
+      (risk.rescues ||= []).push({ at: Date.now(), from: rk.dv.id, to: toDv.id, fromName: dName(rk.dv), toName: dName(toDv), keys, parcels: sumP(hand), by: (profile && profile.name) || "" });
+      writeRisk();
+      toast(`Rescue logged: ${dName(toDv)} takes ${plural(hand.length, "stop", "stops")}`);
+      rkExit(); return;
+    }
+    paint(); rkPanel();
+  }
+
+  $("mapRisk").addEventListener("click", async e => {
+    const t = e.target;
+    const b = t.closest("[data-rk]"); if (b) return rkAction(b);
+    const ck = t.closest("[data-rkcheck]"); if (ck) return rkStartCheck(ck.dataset.rkcheck);
+    const rs = t.closest("[data-rkrescue]"); if (rs) return rkStartRescue(rs.dataset.rkrescue);
+    const sh = t.closest("[data-rkshift]"); if (sh){ rkShiftPick = sh.dataset.rkshift; return rkPanel(); }
+    const bx = t.closest("[data-rkbox]"); if (bx && rk){ rk.boxAs = bx.dataset.rkbox; return rkPanel(); }
+    const cd = t.closest("[data-rkcand]");
+    if (cd && rk){
+      rk.to = cd.dataset.rkcand;
+      const x = assess(rk.dv), c = candidates(x).find(q => q.a.dv.id === rk.to);
+      if (c) rk.hand = new Set(chooseHand(x, c, Math.max(1, Math.min(c.cap, x.over || Math.ceil(x.left.length / 3), x.left.length - 1))));
+      paint(); rkPanel(); return;
+    }
+    const kk = t.closest("[data-rkk]");
+    if (kk && rk){
+      const x = assess(rk.dv), c = candidates(x).find(q => q.a.dv.id === rk.to); if (!c) return;
+      const n = Math.max(1, Math.min(x.left.length, rk.hand.size + Number(kk.dataset.rkk)));
+      rk.hand = new Set(chooseHand(x, c, n)); paint(); rkPanel(); return;
+    }
+    const mg = t.closest("[data-rkmsg]");
+    if (mg && rk){
+      const text = rkText(mg.dataset.rkmsg);
+      if (mg.dataset.how === "wa") rpSendWhatsApp(text);
+      else if (await copyText(text)) toast("Message copied"); else toast("Couldn't copy. Your browser blocked it", "bad");
+    }
+  });
+  $("mapRisk").addEventListener("change", e => {
+    if (e.target.id !== "rkDepart") return;
+    (risk.depart ||= {})[rkShift()] = e.target.value; writeRisk(); rkPanel();
+  });
 
   /* ---------- wiring ---------- */
   splits = readSplits(); moves = readMoves();
@@ -3638,15 +4040,21 @@ const MAP = (() => {
     },
     refresh(){ if (!$("mapWrap").hidden) build(); },
     // the split / moved-stop state, shared between accounts
-    shared(){ return { splits, moves }; },
-    applyShared(sp, mv){
+    shared(){ return { splits, moves, risk }; },
+    applyShared(sp, mv, rs){
+      let any = false;
+      if (rs && JSON.stringify(rs) !== JSON.stringify(risk)){
+        risk = Object.assign({ depart: {}, d: {}, rescues: [] }, rs); any = true;
+        if (!$("mapWrap").hidden && marks.length){ if (rk) paint(); rkPanel(); }
+      }
       const ns = sp || splits, nm = mv || moves;
-      if (JSON.stringify(ns) === JSON.stringify(splits) && JSON.stringify(nm) === JSON.stringify(moves)) return false;
+      if (JSON.stringify(ns) === JSON.stringify(splits) && JSON.stringify(nm) === JSON.stringify(moves)) return any;
       splits = ns; moves = nm; undoStack = []; picked = []; nearby = [];
       try { localStorage.setItem(SPLIT_KEY, JSON.stringify(splits)); localStorage.setItem(MOVE_KEY, JSON.stringify(moves)); } catch (e) {}
-      if (!$("mapWrap").hidden && marks.length) reflow();
+      if (!$("mapWrap").hidden && marks.length){ if (rk) rkExit(); else reflow(); }
       return true;
     },
+    resetRisk(){ risk = { depart: {}, d: {}, rescues: [] }; if (rk) rkExit(); rtQueue("risk"); rkPanel(); },
     renderRouteEtas(){ renderRouteEtas(); },
     refreshEtas(){ refreshEtas(); },
     // one route's message, with the split spelled out if it has one
