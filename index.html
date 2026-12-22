@@ -76,6 +76,8 @@
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4h6v3H9zM9 12h6M9 16h4"/></svg>This shift</button>
       <button class="tab" role="tab" type="button" data-tab="routes" aria-selected="false">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.5"/></svg>Routes</button>
+      <button class="tab" role="tab" type="button" data-tab="risk" aria-selected="false">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 2.8 19.5h18.4z"/><path d="M12 10v4.5M12 17.2v.3"/></svg>Risk<span class="tab-badge" id="riskBadge" hidden></span></button>
       <button class="tab" role="tab" type="button" data-tab="training" aria-selected="false">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l9-4.5L21 9l-9 4.5z"/><path d="M7 11.2V15c0 1.4 2.2 3 5 3s5-1.6 5-3v-3.8M21 9v5"/></svg>Training</button>
       <button class="tab" role="tab" type="button" data-tab="ops" aria-selected="false">
@@ -314,6 +316,22 @@
         </section>
         <div id="opsGloss"></div>
       </div>
+    </main>
+
+    <!-- Risk: who won't make the cut-off, from the ITMS exports -->
+    <main id="riskView" class="content" hidden>
+      <section class="card rk-up" id="rkDrop">
+        <div class="card-head"><h2>ITMS exports</h2><button class="btn primary sm" id="rkUpBtn" type="button">Upload ITMS exports</button></div>
+        <input type="file" id="rkFile" accept=".xlsx,.csv" multiple hidden>
+        <ul class="rk-status" id="rkStatus"></ul>
+        <p class="part-note">Export <b>In delivery</b> and <b>Delivered</b> from ITMS and upload both (you can pick them together, or drop them here). Upload fresh ones whenever you want an update. Everyone signed in sees the result.</p>
+      </section>
+      <section class="rk-hero card" id="rkHero" hidden></section>
+      <section class="card">
+        <div class="card-head"><h2>Drivers</h2><span class="muted rk-key">Worst first · tap a driver for more</span></div>
+        <div class="rk-list" id="rkList"></div>
+        <div id="rkLog"></div>
+      </section>
     </main>
 
     <!-- Routes -->
@@ -647,6 +665,9 @@ function updateTitle(){
   } else if (tab === "routes"){
     $("pageTitle").textContent = "Routes";
     $("pageSub").textContent = prettyDate(today(), { weekday: "long", day: "numeric", month: "long" });
+  } else if (tab === "risk"){
+    $("pageTitle").textContent = "Risk";
+    $("pageSub").textContent = "Who won't make the cut-off, from the ITMS exports";
   } else if (tab === "ops"){
     $("pageTitle").textContent = "Live ops";
     $("pageSub").textContent = `${shift} shift · ${prettyDate($("date").value || today(), { weekday: "long", day: "numeric", month: "long" })}`;
@@ -663,12 +684,14 @@ function showTab(t){
   $("trainingView").hidden = t !== "training";
   $("opsView").hidden = t !== "ops";
   $("routesView").hidden = t !== "routes";
+  $("riskView").hidden = t !== "risk";
   $("accountView").hidden = t !== "account";
   updateTitle();
   if (t === "training") renderTraining();
   if (t === "ops") renderOps();
   if (t === "routes"){ renderRoutes(); MAP.sync(); }
   if (t === "account") renderAccount();
+  if (t === "risk") RISK.render();
   syncStatusRender();
   window.scrollTo(0, 0);
 }
@@ -934,14 +957,14 @@ function syncAgo(t){
 }
 function syncStatusRender(){
   const el = document.getElementById("syncStat"); if (!el) return;
-  const shared = tab === "shift" || tab === "ops" || tab === "routes";
+  const shared = tab === "shift" || tab === "ops" || tab === "routes" || tab === "risk";
   if (!user || !shared || user.uid === "preview"){ el.hidden = true; return; }
   let kind, text;
   if (user.uid === "device"){ kind = "off"; text = "Saved on this device only"; }
   else if (!navigator.onLine){ kind = "warn"; text = "Offline · changes will sync when you're back online"; }
   else if (SYNC.isBlocked()){ kind = "bad"; text = "Not syncing · ask an admin to check access"; }
   else {
-    const m = SYNC.meta[tab === "routes" ? "routes" : "shift"];
+    const m = SYNC.meta[tab === "routes" ? "routes" : tab === "risk" ? "riskT" : "shift"];
     if (!m || !m.ok || m.cache){ kind = "warn"; text = "Connecting…"; }
     else {
       kind = "good";
@@ -1065,7 +1088,7 @@ function rtApply(data, first){
   if (textChanged) MAP.refresh();
 }
 function syncRoutesStart(){ SYNC.watch("routes", "shared", "routes", rtApply); }
-function syncReset(){ setTimeout(syncStatusRender); SYNC.stopAll(); syncCtx = null; syncShiftId = null; syncDirty.clear(); rtDirty.clear(); opsDirty = false; }
+function syncReset(){ setTimeout(syncStatusRender); SYNC.stopAll(); if (typeof RISK !== "undefined") RISK.reset(); syncCtx = null; syncShiftId = null; syncDirty.clear(); rtDirty.clear(); opsDirty = false; }
 document.addEventListener("visibilitychange", () => { if (document.hidden){ syncShiftFlush(); rtFlush(); } });
 
 function wkPrefillShift(force){
@@ -1304,7 +1327,7 @@ function enterApp(){
   $("previewBanner").hidden = !preview;
   forgetDriverNames();
   syncReset(); loadDraft(); wkApplyRole(); syncShiftContext(true); wkSyncForDate($("date").value || today()); showTab("shift"); render();
-  trView = "home"; trLoad(); updateOpsBadge(); rpLoad(); syncRoutesStart();
+  trView = "home"; trLoad(); updateOpsBadge(); rpLoad(); syncRoutesStart(); RISK.start();
 }
 function showLogin(){
   $("appView").hidden = true; $("loginView").hidden = false;
@@ -3703,6 +3726,486 @@ function forgetDriverNames(){
   } catch (e) {}
   if (fb && !preview && user && profile?.role === "admin") forgetDriverNamesInFirebase();
 }
+
+/* =====================================================================
+   RISK
+   Reads the two ITMS exports: "in delivery" (what each driver still has)
+   and "delivered" (what they've done, and when). From those it works out
+   each driver's pace and when they'll finish against the cut-off, and
+   suggests who could take stops off anyone who won't make it. The files
+   are read on this device; only waybill, postcode, driver and times are
+   kept (never the goods or anything else about the customer), shared with
+   every staff account in Firestore under shared/riskT, riskD and riskM.
+   ===================================================================== */
+const RISK = (() => {
+  const CUT = { AM: "15:00", PM: "22:00" };
+  const CITY = new Set(["B1", "B2", "B3", "B4", "B5"]);
+  const HOP = 120;                      // driving and parking between neighbouring stops, seconds
+  const OUT_DRIVE = 25 * 60000;         // depot to first drop
+  const CITY_KMH = 20;                  // a rescuer crossing town
+  const LOCAL = "riskState";
+  let T = null, D = null, M = null;     // in delivery, delivered, rescues
+  let open = null, rescue = null, busy = false;
+
+  /* ---------- reading the export ----------
+     An .xlsx is a zip of XML files. Browsers can unzip on their own now, so
+     this reads the first sheet without pulling in a big library. Handles
+     cells as typed text, shared text and numbers, so a file that's been
+     opened and saved in Excel still reads. */
+  async function readXlsx(buf){
+    const u8 = new Uint8Array(buf), dv = new DataView(buf), td = new TextDecoder();
+    let e = u8.length - 22;
+    while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+    if (e < 0) throw new Error("That isn't an Excel file");
+    const n = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true);
+    const files = {};
+    for (let i = 0; i < n; i++){
+      const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+      const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+      files[td.decode(u8.subarray(p + 46, p + 46 + nl))] = { method, csize, off };
+      p += 46 + nl + xl + cl;
+    }
+    async function get(name){
+      const f = files[name]; if (!f) return null;
+      const start = f.off + 30 + dv.getUint16(f.off + 26, true) + dv.getUint16(f.off + 28, true);
+      const data = u8.subarray(start, start + f.csize);
+      if (f.method === 0) return td.decode(data);
+      if (typeof DecompressionStream === "undefined") throw new Error("This browser is too old to read Excel files. Update it, or export as CSV.");
+      return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+    }
+    const sheetName = Object.keys(files).filter(k => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort()[0];
+    if (!sheetName) throw new Error("No sheet found in that file");
+    const dp = new DOMParser();
+    const sstXml = await get("xl/sharedStrings.xml");
+    const sst = sstXml ? [...dp.parseFromString(sstXml, "application/xml").getElementsByTagName("si")].map(si => si.textContent) : [];
+    const doc = dp.parseFromString(await get(sheetName), "application/xml");
+    const col = ref => { let c = 0; for (const ch of ref.replace(/\d+/g, "")) c = c * 26 + ch.charCodeAt(0) - 64; return c - 1; };
+    return [...doc.getElementsByTagName("row")].map(r => {
+      const out = [];
+      for (const c of r.getElementsByTagName("c")){
+        const t = c.getAttribute("t"), v = c.getElementsByTagName("v")[0];
+        let val = "";
+        if (t === "inlineStr") val = c.textContent;
+        else if (t === "s") val = sst[Number(v && v.textContent)] || "";
+        else if (v) val = t === "str" || t === "b" ? v.textContent : Number(v.textContent);
+        out[col(c.getAttribute("r") || "A")] = val;
+      }
+      return out;
+    });
+  }
+  function readCsv(text){
+    const rows = []; let row = [], cur = "", q = false;
+    for (let i = 0; i < text.length; i++){
+      const ch = text[i];
+      if (q){ if (ch === '"' && text[i + 1] === '"'){ cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
+      else if (ch === '"') q = true;
+      else if (ch === ","){ row.push(cur); cur = ""; }
+      else if (ch === "\n" || ch === "\r"){ if (ch === "\r" && text[i + 1] === "\n") i++; row.push(cur); rows.push(row); row = []; cur = ""; }
+      else cur += ch;
+    }
+    if (cur || row.length){ row.push(cur); rows.push(row); }
+    return rows;
+  }
+  // "2026-12-22 06:58:21", or an Excel date number, as a time on this device's clock
+  function when(v){
+    if (v === "" || v == null) return null;
+    if (typeof v === "number"){ const d = new Date(Math.round((v - 25569) * 86400000)); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()).getTime(); }
+    const m = String(v).trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+    if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)).getTime();
+    const t = Date.parse(v); return isNaN(t) ? null : t;
+  }
+  const isoDay = t => { const d = new Date(t); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+  const shiftOf = t => { const h = new Date(t).getHours(); return h >= 13 && h < 22 ? "PM" : "AM"; };
+  const hm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+  const normPc = s => String(s || "").toUpperCase().replace(/\s+/g, " ").trim();
+  const distOf = pc => (normPc(pc).match(/^([A-Z]{1,2}\d[A-Z\d]?)/) || [])[1] || "";
+
+  // Turns one export into the record we keep. The filename's long number is
+  // when ITMS made it; failing that, when the file was saved.
+  async function parseFile(file){
+    const isCsv = /\.csv$/i.test(file.name);
+    const rows = isCsv ? readCsv(await file.text()) : await readXlsx(await file.arrayBuffer());
+    if (rows.length < 2) throw new Error(`${file.name} has no rows`);
+    const head = rows[0].map(h => String(h || "").trim().toLowerCase());
+    const ix = name => head.indexOf(name.toLowerCase());
+    const c = { jdw: ix("JD Waybill Number"), name: ix("Courier Name"), code: ix("Courier Code"), sp: ix("Service Provider Code"),
+      recv: ix("Courier Receiving Time"), done: ix("Delivery Completion Time"), pc: ix("Receiver Zipcode"),
+      status: ix("Status"), type: ix("Order Type"), timeout: ix("Is Timeout"), exp: ix("Expected Delivery Time") };
+    if (c.jdw < 0 || c.code < 0 || c.pc < 0) throw new Error(`${file.name} doesn't look like an ITMS export`);
+    const kind = c.done >= 0 ? "D" : "T";
+    const stamp = (file.name.match(/(\d{13})/) || [])[1];
+    const at = stamp ? Number(stamp) : (file.lastModified || Date.now());
+    const out = { kind, at, day: isoDay(at), shift: shiftOf(at), rows: rows.length - 1, c: {} };
+    let cut = null;
+    rows.slice(1).forEach(r => {
+      const jdw = String(r[c.jdw] || "").trim(); if (!jdw) return;
+      const code = String(r[c.code] || "").trim() || "unknown";
+      const k = "k" + code.replace(/[^\w]/g, "");
+      const recv = when(r[c.recv]);
+      const g = out.c[k] || (out.c[k] = { name: String(r[c.name] || "").trim() || "Unknown driver", sp: String(r[c.sp] || "").trim(), out: recv, list: [] });
+      if (recv && (!g.out || recv < g.out)) g.out = recv;
+      const pc = normPc(r[c.pc]);
+      if (kind === "T"){
+        const flags = (String(r[c.type] || "").toLowerCase().includes("cold") ? "c" : "") + (String(r[c.timeout] || "").toLowerCase() === "yes" ? "t" : "");
+        g.list.push(`${jdw}|${pc}|${flags}`);
+        const ex = when(r[c.exp]); if (ex && (!cut || ex > cut)) cut = ex;
+      } else {
+        const st = String(r[c.status] || "").toLowerCase();
+        const ok = !st || st.includes("deliver") && !st.includes("fail") && !st.includes("un");
+        const t = when(r[c.done]);
+        g.list.push(`${jdw}|${pc}|${t ? Math.round(t / 1000) : 0}|${recv ? shiftOf(recv) : ""}|${ok ? "" : "f"}`);
+      }
+    });
+    if (kind === "T"){
+      const exp = cut && isoDay(cut) === out.day ? hm(cut) : null;
+      out.cutoff = exp && (out.shift === "AM" ? exp <= "17:00" : exp > "17:00") ? exp : CUT[out.shift];
+    }
+    return out;
+  }
+
+  /* ---------- saving and sharing ---------- */
+  function saveLocal(){ try { localStorage.setItem(LOCAL, JSON.stringify({ T, D, M })); } catch (e) {} }
+  function loadLocal(){ try { const s = JSON.parse(localStorage.getItem(LOCAL) || "null"); if (s){ T = s.T; D = s.D; M = s.M; } } catch (e) {} }
+  async function put(id, data){
+    if (!SYNC.live()) return true;
+    try {
+      await fb.fs.setDoc(fb.fs.doc(fb.db, "shared", id), Object.assign({}, data,
+        { updatedAt: fb.fs.serverTimestamp(), updatedBy: user.uid, updatedByName: (profile && profile.name) || "" }));
+      return true;
+    } catch (e){ console.error("[risk] save", id, e); toast("Couldn't share that upload. Check your signal.", "bad"); return false; }
+  }
+  function start(){
+    loadLocal();
+    const keep = (slot, set) => SYNC.watch(slot, "shared", slot, data => { set(data); saveLocal(); if (tab === "risk") render(); else badge(); });
+    keep("riskT", d => T = d); keep("riskD", d => D = d); keep("riskM", d => M = d);
+    badge();
+  }
+
+  async function upload(files){
+    if (busy || !files.length) return;
+    busy = true; $("rkUpBtn").disabled = true; $("rkUpBtn").textContent = "Reading…";
+    const done = [];
+    try {
+      for (const f of files){
+        const x = await parseFile(f);
+        const drivers = Object.keys(x.c).length;
+        if (x.kind === "T"){
+          T = { day: x.day, shift: x.shift, at: x.at, cutoff: x.cutoff, rows: x.rows, c: {} };
+          Object.entries(x.c).forEach(([k, g]) => T.c[k] = { name: g.name, sp: g.sp, out: g.out || null, left: g.list });
+          if (M && M.day !== T.day) M = { day: T.day, rescues: [] };
+          await put("riskT", T);
+          done.push(`In delivery: ${x.rows.toLocaleString()} parcels, ${drivers} drivers`);
+        } else {
+          D = { day: x.day, shift: x.shift, at: x.at, rows: x.rows, c: {} };
+          Object.entries(x.c).forEach(([k, g]) => D.c[k] = { name: g.name, sp: g.sp, out: g.out || null, done: g.list });
+          await put("riskD", D);
+          done.push(`Delivered: ${x.rows.toLocaleString()} parcels`);
+        }
+      }
+      saveLocal(); render();
+      toast(done.join(" · "));
+    } catch (e){ console.error(e); toast(e.message || "Couldn't read that file", "bad"); }
+    finally { busy = false; $("rkUpBtn").disabled = false; $("rkUpBtn").textContent = "Upload ITMS exports"; $("rkFile").value = ""; }
+  }
+
+  /* ---------- the sums ----------
+     Pace comes from the delivered export: stops done since the first drop,
+     over the time since then. With only a few drops so far it's blended
+     with the planned rate (three minutes a stop, six in the city centre,
+     twenty seconds per extra parcel, two minutes between stops) so
+     one quick or slow drop doesn't swing it. */
+  const planSecFor = (dist, parcels) => (CITY.has(dist) ? 360 : 180) + Math.max(0, parcels - 1) * 20 + HOP;
+  let distRoute = null;
+  const routeOf = dist => { if (!RPC) return null; if (!distRoute) distRoute = rpBuildMap(RPC); return distRoute.get(dist) || null; };
+
+  function compute(){
+    if (!T) return null;
+    const dOk = D && D.day === T.day;
+    const rescues = (M && M.day === T.day && M.rescues) || [];
+    const cut = (() => { const [h, m] = (T.cutoff || CUT[T.shift]).split(":").map(Number); const d = new Date(T.day + "T00:00:00"); d.setHours(h, m, 0, 0); return d.getTime(); })();
+    const keys = new Set(Object.keys(T.c));
+    if (dOk) Object.entries(D.c).forEach(([k, g]) => { if (g.done.some(r => r.split("|")[3] === T.shift || !r.split("|")[3])) keys.add(k); });
+    const left = {}, info = {};
+    keys.forEach(k => {
+      const t = T.c[k], d = dOk ? D.c[k] : null;
+      info[k] = { name: (t || d).name, sp: (t || d).sp, out: Math.min(...[t && t.out, d && d.out].filter(Boolean)) || null };
+      left[k] = (t ? t.left : []).map(s => { const [jdw, pc, fl] = s.split("|"); return { jdw, pc, dist: distOf(pc), cold: (fl || "").includes("c"), late: (fl || "").includes("t") }; });
+    });
+    // A logged rescue moves its parcels across until ITMS shows them moved
+    const moved = new Set();
+    rescues.forEach(r => {
+      if (!left[r.from]) return;
+      const take = new Set(r.jdws);
+      const go = left[r.from].filter(p => take.has(p.jdw));
+      if (!go.length) return;
+      left[r.from] = left[r.from].filter(p => !take.has(p.jdw));
+      if (!left[r.to]){ left[r.to] = []; info[r.to] = info[r.to] || { name: r.toName, sp: "", out: null }; }
+      go.forEach(p => { p.rescued = r.fromName; moved.add(p.jdw); });
+      left[r.to].push(...go);
+    });
+    const asOf = T.at;
+    const list = Object.keys(left).map(k => {
+      const L = left[k], I = info[k];
+      const done = dOk && D.c[k] ? D.c[k].done.map(s => { const [jdw, pc, ts, sh, f] = s.split("|"); return { jdw, pc, t: Number(ts) * 1000, sh, failed: f === "f" }; })
+        .filter(x => x.t && (!x.sh || x.sh === T.shift)) : [];
+      const stopsL = new Map(); L.forEach(p => stopsL.set(p.pc, (stopsL.get(p.pc) || 0) + 1));
+      const doneStops = new Set(done.filter(x => !x.failed).map(x => x.pc));
+      const first = done.length ? Math.min(...done.map(x => x.t)) : null;
+      const lastX = done.length ? done.reduce((a, x) => x.t > a.t ? x : a) : null;
+      const planSec = stopsL.size ? [...stopsL].reduce((a, [pc, n]) => a + planSecFor(distOf(pc), n), 0) / stopsL.size : 300;
+      const planRate = 3600 / planSec;
+      let obs = null;
+      if (first && doneStops.size >= 3 && D.at - first >= 15 * 60000) obs = doneStops.size / ((D.at - first) / 3600000);
+      const w = obs ? Math.min(1, doneStops.size / 12) : 0;
+      const rate = obs ? w * obs + (1 - w) * planRate : planRate;
+      const from = done.length ? asOf : Math.max(asOf, (I.out || asOf) + OUT_DRIVE);
+      const finish = stopsL.size ? from + stopsL.size / rate * 3600000 : (lastX ? lastX.t : asOf);
+      const level = !stopsL.size ? "done" : finish > cut ? "bad" : finish > cut - 30 * 60000 ? "warn" : "good";
+      const dists = new Map(); L.forEach(p => dists.set(p.dist, (dists.get(p.dist) || 0) + 1));
+      const routes = new Map(); [...L, ...done].forEach(p => { const r = routeOf(distOf(p.pc)); if (r) routes.set(r, (routes.get(r) || 0) + 1); });
+      const route = [...routes].sort((a, b) => b[1] - a[1])[0];
+      const [first_, agencyRaw = ""] = I.name.split(" - ");
+      const flags = [];
+      const idle = lastX && dOk && stopsL.size ? (D.at - lastX.t) / 60000 : 0;
+      if (idle >= 40) flags.push({ k: "bad", t: `No drop for ${Math.round(idle)} min` });
+      const cold = L.filter(p => p.cold).length;
+      if (cold && I.out && asOf - I.out > 3 * 3600000) flags.push({ k: "warn", t: `${cold} cold chain still on board` });
+      else if (cold) flags.push({ k: "", t: `${cold} cold chain` });
+      const late = L.filter(p => p.late).length; if (late) flags.push({ k: "bad", t: `${late} timed out` });
+      const failed = done.filter(x => x.failed).length; if (failed) flags.push({ k: "warn", t: `${failed} not delivered` });
+      if (dists.size >= 6) flags.push({ k: "", t: `${dists.size} districts` });
+      const inbound = L.filter(p => p.rescued).length; if (inbound) flags.push({ k: "", t: `${inbound} from a rescue` });
+      return {
+        k, name: I.name, first: first_.trim().split(/\s+/)[0], short: first_.trim(), agency: agencyRaw.replace(/\(.*?\)/g, "").trim(), lwb: /LWB/i.test(agencyRaw),
+        route: route ? route[0] : null, out: I.out, left: L, stops: stopsL, parcels: L.length,
+        doneStops: doneStops.size, doneParcels: done.filter(x => !x.failed).length, last: lastX, rate, obs, planRate,
+        finish, level, over: level === "bad" ? Math.ceil((finish - cut) / 3600000 * rate) + 1 : 0,
+        spare: (cut - Math.max(Date.now(), finish)) / 1000, dists, flags
+      };
+    });
+    const rank = { bad: 0, warn: 1, good: 2, done: 3 };
+    list.sort((a, b) => rank[a.level] - rank[b.level] || b.finish - a.finish);
+    return { list, cut, asOf, dAt: dOk ? D.at : null, rescues, moved };
+  }
+
+  /* ---------- where people are ----------
+     A driver is where their last drop was. Lookups use the same free
+     postcode service as the map and the same saved answers. */
+  const GEO_KEY = "pcGeo", nk = s => String(s || "").toUpperCase().replace(/\s+/g, "");
+  const readGeo = () => { try { return JSON.parse(localStorage.getItem(GEO_KEY) || "{}"); } catch (e) { return {}; } };
+  async function locate(pcs, dists){
+    const geo = readGeo();
+    const want = [...new Set(pcs)].filter(p => geo[nk(p)] === undefined);
+    for (let i = 0; i < want.length; i += 100){
+      try {
+        const r = await fetch("https://api.postcodes.io/postcodes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ postcodes: want.slice(i, i + 100) }) });
+        const j = r.ok ? await r.json() : null;
+        (j && j.result || []).forEach(x => { geo[nk(x.query)] = x.result ? [x.result.latitude, x.result.longitude] : null; });
+      } catch (e) {}
+    }
+    for (const o of [...new Set(dists)].filter(d => d && geo[nk(d)] === undefined)){
+      try { const r = await fetch(`https://api.postcodes.io/outcodes/${encodeURIComponent(o)}`); const j = r.ok ? await r.json() : null;
+        geo[nk(o)] = j && j.result ? [j.result.latitude, j.result.longitude] : null; } catch (e) {}
+    }
+    try { localStorage.setItem(GEO_KEY, JSON.stringify(geo)); } catch (e) {}
+    return geo;
+  }
+  const at = (geo, pc) => geo[nk(pc)] || geo[nk(distOf(pc))] || null;
+  const km = (a, b) => { const r = Math.PI / 180, dl = (b[0] - a[0]) * r, dn = (b[1] - a[1]) * r;
+    const x = Math.sin(dl / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dn / 2) ** 2; return 12742 * Math.asin(Math.sqrt(x)); };
+  const centre = pts => pts.length ? [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length] : null;
+  function posOf(d, geo){
+    if (d.last){ const p = at(geo, d.last.pc); if (p) return p; }
+    return centre([...d.stops.keys()].map(pc => at(geo, pc)).filter(Boolean));
+  }
+
+  async function openRescue(k){
+    const R = compute(); if (!R) return;
+    const x = R.list.find(d => d.k === k); if (!x) return;
+    rescue = { k, loading: true }; render();
+    const pcs = [...x.stops.keys(), ...R.list.map(d => d.last && d.last.pc).filter(Boolean)];
+    const dists = R.list.flatMap(d => [...d.dists.keys()]);
+    rescue.geo = await locate(pcs, dists);
+    rescue.loading = false; render();
+    document.querySelector(".rk-rescue")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  function candidates(R, x, geo){
+    const area = centre([...x.stops.keys()].map(pc => at(geo, pc)).filter(Boolean)) || posOf(x, geo);
+    if (!area) return [];
+    const per = 3600 / x.planRate;
+    return R.list.filter(d => d.k !== x.k && d.level !== "bad").map(d => {
+      const p = posOf(d, geo); if (!p) return null;
+      const dist = km(p, area), travel = dist / CITY_KMH * 3600;
+      const cap = Math.floor((d.spare - travel - 10 * 60) / per);
+      return { d, p, dist, cap };
+    }).filter(c => c && c.cap > 0).sort((a, b) => b.cap - a.cap || a.dist - b.dist).slice(0, 5);
+  }
+  // Whole postcodes, nearest the helper and furthest from the driver
+  function pickStops(x, c, geo, n){
+    const xp = posOf(x, geo);
+    return [...x.stops.keys()].map(pc => { const q = at(geo, pc) || c.p; return { pc, s: km(q, c.p) - (xp ? km(q, xp) * .6 : 0) }; })
+      .sort((a, b) => a.s - b.s).slice(0, n).map(o => o.pc);
+  }
+
+  function rescueText(who, x, c, pcs){
+    const take = new Set(pcs), parcels = x.left.filter(p => take.has(p.pc));
+    const by = new Map(); parcels.forEach(p => { if (!by.has(p.pc)) by.set(p.pc, []); by.get(p.pc).push(p.jdw); });
+    const lines = [...by].sort((a, b) => a[0].localeCompare(b[0], "en", { numeric: true })).map(([pc, js]) => `${pc}: ${js.join(", ")}`);
+    const meet = x.last ? x.last.pc : null;
+    const day = prettyDate(T.day, { weekday: "long", day: "numeric", month: "long" });
+    if (who === "to") return [`Rescue: help ${x.short}${x.route ? ` (route ${x.route})` : ""}`, day,
+      `${plural(by.size, "stop", "stops")} · ${plural(parcels.length, "parcel", "parcels")}`,
+      meet ? `Meet ${x.first} near ${meet}` : `Call ${x.first} to meet`, "", ...lines].join("\n");
+    return [`${x.first}, ${c.d.short} is taking ${plural(by.size, "stop", "stops")} (${plural(parcels.length, "parcel", "parcels")}) off you.`, day,
+      meet ? `They'll meet you near ${meet}. Hand over:` : "Hand over:", "", ...lines, "",
+      `You keep ${plural(x.stops.size - by.size, "stop", "stops")}.`].join("\n");
+  }
+
+  async function logRescue(x, c, pcs){
+    const take = new Set(pcs), jdws = x.left.filter(p => take.has(p.pc)).map(p => p.jdw);
+    if (!jdws.length) return;
+    M = M && M.day === T.day ? M : { day: T.day, rescues: [] };
+    M.rescues = [...(M.rescues || []), { at: Date.now(), from: x.k, to: c.d.k, fromName: x.short, toName: c.d.short, jdws, stops: pcs.length, parcels: jdws.length, by: (profile && profile.name) || "" }];
+    saveLocal(); await put("riskM", M);
+    toast(`Rescue logged: ${c.d.first} takes ${plural(pcs.length, "stop", "stops")}`);
+    rescue = null; render();
+  }
+
+  /* ---------- drawing ---------- */
+  const lvlWord = { bad: "Late", warn: "Tight", good: "On time", done: "Done" };
+  const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)}h ${m % 60}m ago`; };
+  function badge(){
+    const b = $("riskBadge"); if (!b) return;
+    const R = compute(); const n = R ? R.list.filter(d => d.level === "bad").length : 0;
+    b.hidden = !n; b.textContent = n;
+  }
+  function render(){
+    badge();
+    const R = compute();
+    const st = [];
+    if (T) st.push(`In delivery from <b>${hm(T.at)}</b> (${ago(T.at)}) · ${T.rows.toLocaleString()} parcels`);
+    else st.push(`No in-delivery export yet`);
+    if (D && T && D.day === T.day) st.push(`Delivered from <b>${hm(D.at)}</b> (${ago(D.at)}) · ${D.rows.toLocaleString()} parcels`);
+    else st.push(`No delivered export yet. Add it to get each driver's real pace.`);
+    $("rkStatus").innerHTML = st.map(s => `<li>${s}</li>`).join("") +
+      (T && Date.now() - T.at > 60 * 60000 && T.day === today() ? `<li class="bad">This is over an hour old. Export a fresh one from ITMS.</li>` : "");
+    if (!R){ $("rkHero").hidden = true; $("rkList").innerHTML = `<p class="rp-alert info">Export <b>In delivery</b> and <b>Delivered</b> from ITMS and upload them here. You can pick both at once.</p>`; $("rkLog").innerHTML = ""; return; }
+
+    const n = l => R.list.filter(d => d.level === l).length;
+    const active = R.list.filter(d => d.level !== "done");
+    const latest = active.slice().sort((a, b) => b.finish - a.finish)[0];
+    $("rkHero").hidden = false;
+    $("rkHero").innerHTML = `
+      <div class="rk-big bad"><span>Late</span><b class="num">${n("bad")}</b></div>
+      <div class="rk-big warn"><span>Tight</span><b class="num">${n("warn")}</b></div>
+      <div class="rk-big good"><span>On time</span><b class="num">${n("good")}</b></div>
+      <div class="rk-mini"><span>Stops left</span><b class="num">${active.reduce((a, d) => a + d.stops.size, 0).toLocaleString()}</b></div>
+      <div class="rk-mini"><span>Parcels left</span><b class="num">${active.reduce((a, d) => a + d.parcels, 0).toLocaleString()}</b></div>
+      <div class="rk-mini"><span>Last back by</span><b class="num">${latest ? hm(latest.finish) : "–"}</b><small>cut-off ${T.cutoff}${latest ? ` · ${esc(latest.first)}` : ""}</small></div>`;
+
+    $("rkList").innerHTML = R.list.map(d => {
+      const total = d.doneStops + d.stops.size;
+      const pct = total ? Math.round(d.doneStops / total * 100) : 100;
+      const isOpen = open === d.k;
+      const pace = d.obs ? `${d.rate.toFixed(0)}/hr` : d.doneStops ? `${d.rate.toFixed(0)}/hr*` : "–";
+      let html = `<div class="rk-drv ${d.level}${isOpen ? " open" : ""}" data-rkopen="${d.k}">
+        <div class="rk-who"><b>${esc(d.short)}</b><span>${d.route ? `Route ${d.route}` : "No route"}${d.agency ? ` · ${esc(d.agency)}` : ""}${d.lwb ? " · LWB" : ""}</span></div>
+        <div class="rk-n"><b>${d.stops.size}</b><span>stops left</span></div>
+        <div class="rk-n"><b>${d.parcels}</b><span>parcels</span></div>
+        <div class="rk-n"><b>${pace}</b><span>pace</span></div>
+        <div class="rk-n fin"><b>${d.level === "done" ? "Done" : hm(d.finish)}</b><span>${d.level === "done" ? "" : "finish"}</span></div>
+        <span class="rk-badge ${d.level}">${lvlWord[d.level]}</span>
+        <div class="rk-bar" aria-hidden="true"><i style="width:${pct}%"></i></div>
+        ${d.flags.length ? `<div class="rk-flags">${d.flags.map(f => `<span class="rk-flag ${f.k}">${esc(f.t)}</span>`).join("")}</div>` : ""}
+        ${d.level === "bad" || d.level === "warn" ? `<button class="btn primary sm rk-res" type="button" data-rkrescue="${d.k}">Rescue</button>` : ""}
+      </div>`;
+      if (isOpen) html += `<div class="rk-more">
+        <p>${d.doneStops} of ${total} stops done${d.out ? ` · out since ${hm(d.out)}` : ""}${d.last ? ` · last drop ${hm(d.last.t)} at ${esc(d.last.pc)}` : ""}</p>
+        <p>${d.over ? `About <b>${d.over}</b> stops won't make the ${T.cutoff} cut-off at this pace.` : d.level === "done" ? "Nothing left in delivery." : `About ${mins(d.spare)} to spare before the ${T.cutoff} cut-off.`}
+          ${d.obs ? `Pace is from their drops since ${hm(d.last ? Math.min(d.last.t, R.dAt) - d.doneStops / d.obs * 3600000 : R.dAt)}.` : `Pace is the planned rate${d.doneStops ? ", blended with their first few drops" : " until the delivered export shows some drops"}.`}</p>
+        <div class="rk-dists">${[...d.dists].sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span>${esc(k)} <b>${v}</b></span>`).join("")}</div>
+      </div>`;
+      if (rescue && rescue.k === d.k) html += rescuePanel(R, d);
+      return html;
+    }).join("");
+
+    $("rkLog").innerHTML = R.rescues.length ? `<p class="op-label">Rescues this shift</p><ul class="rk-log">${R.rescues.slice().reverse().map(r =>
+      `<li><b>${hm(r.at)}</b> ${esc(r.toName)} took ${plural(r.stops, "stop", "stops")} (${plural(r.parcels, "parcel", "parcels")}) from ${esc(r.fromName)}${r.by ? ` · logged by ${esc(r.by.split(" ")[0])}` : ""}</li>`).join("")}</ul>` : "";
+  }
+  const mins = sec => { const m = Math.max(0, Math.round(sec / 60)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${m % 60}m`; };
+
+  function rescuePanel(R, x){
+    if (rescue.loading) return `<div class="rk-rescue"><p class="part-note">Working out who's nearby…</p></div>`;
+    const cs = candidates(R, x, rescue.geo);
+    let h = `<div class="rk-rescue"><p class="op-label">Rescue ${esc(x.short)}</p>`;
+    if (!cs.length) return h + `<p class="part-note">Nobody is far enough ahead to help without going late themselves. Upload fresh exports in a while, or send someone from the depot.</p>
+      <button class="btn secondary sm" type="button" data-rk="close">Close</button></div>`;
+    h += `<div class="rk-cands">${cs.map(c => `<button type="button" class="rk-cand${rescue.to === c.d.k ? " on" : ""}" data-rkcand="${c.d.k}">
+        <b>${esc(c.d.short)}</b><span>${c.d.route ? `Route ${c.d.route} · ` : ""}${c.d.level === "done" ? "finished" : `finishing ~${hm(c.d.finish)}`} · ${c.dist.toFixed(1)} km away · could take about ${c.cap} ${c.cap === 1 ? "stop" : "stops"}</span>
+      </button>`).join("")}</div>`;
+    const c = cs.find(q => q.d.k === rescue.to);
+    if (c){
+      if (!rescue.pcs) rescue.pcs = pickStops(x, c, rescue.geo, Math.max(1, Math.min(c.cap, x.over || Math.ceil(x.stops.size / 4), x.stops.size - 1)));
+      const take = new Set(rescue.pcs), parcels = x.left.filter(p => take.has(p.pc)).length;
+      const keepStops = x.stops.size - take.size;
+      const keepFin = R.asOf + keepStops / x.rate * 3600000;
+      const theirFin = Math.max(Date.now(), c.d.finish) + (c.dist / CITY_KMH * 3600 + take.size * 3600 / x.planRate) * 1000;
+      h += `<div class="edit-row"><span class="map-split-l">Stops to hand over</span>
+          <span class="stepper sm"><button type="button" data-rkk="-1" aria-label="One less"${take.size <= 1 ? " disabled" : ""}>−</button><b>${take.size}</b><button type="button" data-rkk="1" aria-label="One more"${keepStops <= 0 ? " disabled" : ""}>+</button></span></div>
+        <p class="rk-sum">${esc(c.d.first)} takes ${plural(take.size, "stop", "stops")} (${plural(parcels, "parcel", "parcels")}) and finishes about <b class="${theirFin > R.cut ? "bad" : ""}">${hm(theirFin)}</b>.
+          ${esc(x.first)} keeps ${plural(keepStops, "stop", "stops")} and finishes about <b class="${keepFin > R.cut ? "bad" : ""}">${hm(keepFin)}</b>.</p>
+        <div class="rk-pcs">${rescue.pcs.slice().sort().map(pc => `<span>${esc(pc)}</span>`).join("")}</div>
+        <div class="rk-msgs">
+          <div class="part"><div class="part-t"><b>Message for ${esc(c.d.first)}</b><span>Where to meet, postcodes and JDW numbers</span></div>
+            <button class="btn secondary sm" type="button" data-rkmsg="to" data-how="wa">Send</button><button class="btn secondary sm" type="button" data-rkmsg="to" data-how="copy">Copy</button></div>
+          <div class="part"><div class="part-t"><b>Message for ${esc(x.first)}</b><span>What to hand over and what they keep</span></div>
+            <button class="btn secondary sm" type="button" data-rkmsg="from" data-how="wa">Send</button><button class="btn secondary sm" type="button" data-rkmsg="from" data-how="copy">Copy</button></div>
+        </div>`;
+    }
+    h += `<div class="edit-row"><button class="btn secondary sm" type="button" data-rk="close">Cancel</button>${c ? `<button class="btn primary sm" type="button" data-rk="log">Log rescue</button>` : ""}</div></div>`;
+    return h;
+  }
+
+  /* ---------- wiring ---------- */
+  $("rkUpBtn").addEventListener("click", () => $("rkFile").click());
+  $("rkFile").addEventListener("change", e => upload([...e.target.files]));
+  const zone = $("rkDrop");
+  zone.addEventListener("dragover", e => { e.preventDefault(); zone.classList.add("over"); });
+  zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+  zone.addEventListener("drop", e => { e.preventDefault(); zone.classList.remove("over"); upload([...e.dataTransfer.files]); });
+  $("riskView").addEventListener("click", async e => {
+    const t = e.target;
+    const R = () => compute();
+    const rs = t.closest("[data-rkrescue]");
+    if (rs){ e.stopPropagation(); if (rescue && rescue.k === rs.dataset.rkrescue){ rescue = null; render(); } else openRescue(rs.dataset.rkrescue); return; }
+    const b = t.closest("[data-rk]");
+    if (b){
+      if (b.dataset.rk === "close"){ rescue = null; render(); }
+      if (b.dataset.rk === "log"){ const r = R(), x = r.list.find(d => d.k === rescue.k), c = candidates(r, x, rescue.geo).find(q => q.d.k === rescue.to); if (x && c) logRescue(x, c, rescue.pcs); }
+      return;
+    }
+    const cd = t.closest("[data-rkcand]"); if (cd){ rescue.to = cd.dataset.rkcand; rescue.pcs = null; render(); return; }
+    const kk = t.closest("[data-rkk]");
+    if (kk){
+      const r = R(), x = r.list.find(d => d.k === rescue.k), c = candidates(r, x, rescue.geo).find(q => q.d.k === rescue.to); if (!x || !c) return;
+      rescue.pcs = pickStops(x, c, rescue.geo, Math.max(1, Math.min(x.stops.size, rescue.pcs.length + Number(kk.dataset.rkk)))); render(); return;
+    }
+    const mg = t.closest("[data-rkmsg]");
+    if (mg){
+      const r = R(), x = r.list.find(d => d.k === rescue.k), c = candidates(r, x, rescue.geo).find(q => q.d.k === rescue.to); if (!x || !c) return;
+      const text = rescueText(mg.dataset.rkmsg, x, c, rescue.pcs);
+      if (mg.dataset.how === "wa") rpSendWhatsApp(text);
+      else if (await copyText(text)) toast("Message copied"); else toast("Couldn't copy. Your browser blocked it", "bad");
+      return;
+    }
+    const op = t.closest("[data-rkopen]");
+    if (op && !t.closest("button")){ open = open === op.dataset.rkopen ? null : op.dataset.rkopen; render(); }
+  });
+  setInterval(() => { if (tab === "risk" && T) render(); else badge(); }, 60000);
+
+  return { start, render, badge, reset(){ T = D = M = null; open = rescue = null; } };
+})();
+
 async function forgetDriverNamesInFirebase(){
   const FLAG = "driverNamesForgotten";
   try { if (localStorage.getItem(FLAG)) return; } catch (e) {}
